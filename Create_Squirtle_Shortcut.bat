@@ -1,6 +1,6 @@
 @echo off
 cd /d "%~dp0"
-set "TARGET=%~dp0Start_SquadBeats.bat"
+set "TARGET=%~dp0SquadBeats.vbs"
 set "ICON=%~dp0assets\squirtle.ico"
 set "WORKDIR=%~dp0"
 
@@ -14,8 +14,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
 
 if /i not "%~1"=="silent" (
     echo.
-    echo [OK] Created "Squad Beats" shortcut with the Squirtle icon on your Desktop and in this folder!
-    echo      Double-click "Squad Beats" anytime to launch without opening CMD.
+    echo [OK] Created silent "Squad Beats" shortcut with the Squirtle icon on your Desktop!
+    echo      Double-click it anytime — no terminal window will open.
     echo.
     pause
 )

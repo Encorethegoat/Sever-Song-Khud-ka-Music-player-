@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Squad Beats</title>
   <link rel="icon" type="image/png" href="/assets/logo.png" />
+    <link rel="preconnect" href="https://www.youtube.com" />
+  <link rel="preconnect" href="https://i.ytimg.com" />
+  <link rel="preconnect" href="https://s.ytimg.com" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
@@ -25,6 +28,7 @@
       <button class="rail-btn" data-view="liked" title="Liked">♥</button>
       <button class="rail-btn" data-view="lyrics" title="Synced Lyrics">♪</button>
       <button class="rail-btn" data-view="blend" title="Blend">◎</button>
+      <button class="rail-btn" data-view="import" title="Import from Spotify / YT Music">↓</button>
       <button class="rail-btn" id="railCoverFlow" title="CoverFlow">▤</button>
       <button class="rail-btn" id="railOcean" title="Focus Card">✦</button>
       <button class="rail-btn" id="railExpand" title="Expand Window (F)">⤢</button>
@@ -43,6 +47,7 @@
           <button class="tab-pill" data-view="liked">Liked</button>
           <button class="tab-pill" data-view="lyrics">Lyrics</button>
           <button class="tab-pill" data-view="blend">Blend</button>
+          <button class="tab-pill" data-view="import">Import</button>
           <button class="tab-pill" id="switchCoverFlowBtn">CoverFlow</button>
           <button class="tab-pill" id="switchOceanBtn">Focus</button>
         </nav>
@@ -94,6 +99,26 @@
 
           <!-- Album Detail Container (shown when an Album is opened) -->
           <div id="albumDetailSection" style="display:none;"></div>
+
+          
+          <!-- Importer Container (Spotify & YouTube Music) -->
+          <div id="importSection" style="display:none;">
+            <div class="import-box">
+              <div>
+                <div style="font-family:var(--font-display); font-size:1.08rem; font-weight:800;">Import from Spotify &amp; YouTube Music</div>
+                <div style="font-size:0.78rem; color:var(--text-sub); margin-top:3px;">Paste any public Spotify or YouTube Music playlist, album, or song link.</div>
+              </div>
+              <form id="importForm" class="import-row">
+                <input id="importUrlInput" class="import-input" type="text" placeholder="https://open.spotify.com/playlist/... or https://music.youtube.com/playlist?list=..." autocomplete="off" />
+                <button id="importSubmitBtn" type="submit" class="btn-accent">Import</button>
+              </form>
+              <div id="importStatus" class="import-status"></div>
+            </div>
+            <div class="sub-head" style="margin-top:14px;">
+              <span id="importedHeading">Imported Playlists</span>
+            </div>
+            <div id="importedGrid" class="poster-grid"></div>
+          </div>
 
           <!-- Synced Lyrics Container (shown in Lyrics tab) -->
           <div id="lyricsSection" style="display:none;">
@@ -224,7 +249,14 @@
     </div>
   </div>
 
+    <!-- Dual Hidden YouTube IFrame Decks (A/B Pre-Buffering for Instant Skips) -->
+  <div id="ytPlayerHost" style="position:fixed; bottom:0; right:0; width:440px; height:220px; opacity:0.001; pointer-events:none; z-index:-1; overflow:hidden; display:flex;">
+    <div id="ytDeckA" style="width:220px; height:220px;"></div>
+    <div id="ytDeckB" style="width:220px; height:220px;"></div>
+  </div>
+
   <audio id="audioPlayer"></audio>
+  <script src="https://www.youtube.com/iframe_api"></script>
   <script src="/app.js"></script>
 </body>
 </html>

@@ -2,25 +2,23 @@
 __pycache__/
 *.py[cod]
 *$py.class
-*.egg-info/
 .venv/
 venv/
 env/
 
-# Local Audio Cache & Generated Shortcuts
+# PyInstaller build outputs
+build/
+dist/
+*.spec
+SquadBeats.exe
+
+# Local cache, logs, shortcuts, cookies
 backend/.audio_cache/
+backend/server.log
 .shortcut_created
 *.lnk
-
-# Android / Gradle
-android/.gradle/
-android/build/
-android/app/build/
-android/local.properties
-android/.idea/
-android/*.iml
-android/captures/
-android/.cxx/
+cookies.txt
+backend/cookies.txt
 
 # Editors & OS
 .vscode/
@@ -29,7 +27,3 @@ android/.cxx/
 Thumbs.db
 desktop.ini
 *.log
-
-# YouTube Cookies (never commit)
-cookies.txt
-backend/cookies.txt

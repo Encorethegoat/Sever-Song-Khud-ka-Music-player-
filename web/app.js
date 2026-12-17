@@ -12,6 +12,9 @@ const state = {
   followed: JSON.parse(localStorage.getItem("sb_followed") || "[]"),
   history: JSON.parse(localStorage.getItem("sb_history") || "[]"),
   queue: [],
+  searchResults: [],
+  searchQuery: "",
+  importedPlaylists: JSON.parse(localStorage.getItem("sb_imported_playlists") || "[]"),
   albums: [],
   activeAlbum: null,
   currentIndex: 0
@@ -23,6 +26,7 @@ function saveState() {
   localStorage.setItem("sb_liked", JSON.stringify(state.liked));
   localStorage.setItem("sb_followed", JSON.stringify(state.followed));
   localStorage.setItem("sb_history", JSON.stringify(state.history.slice(0, 40)));
+  localStorage.setItem("sb_imported_playlists", JSON.stringify(state.importedPlaylists));
 }
 
 const audio = document.getElementById("audioPlayer");
@@ -232,10 +236,7 @@ function renderLyricsContainers() {
         div.dataset.idx = String(idx);
         div.textContent = line.text;
         div.onclick = () => {
-          if (isFinite(audio.duration)) {
-            audio.currentTime = line.time;
-            if (audio.paused) audio.play().catch(() => {});
-          }
+          seekToSeconds(line.time);
         };
         frag.appendChild(div);
       });
@@ -279,43 +280,492 @@ function updateActiveLyric(currentTime) {
   });
 }
 
-// PLAYBACK ENGINE
+// PLAYBACK ENGINE (Dual-Deck A/B YouTube IFrame Pre-Buffer + Local MP3)
 // ------------------------------------------------------------------
+const decks = {
+  A: { player: null, ready: false, videoId: "", prebuffered: false, prebufferTimer: null, pending: null },
+  B: { player: null, ready: false, videoId: "", prebuffered: false, prebufferTimer: null, pending: null }
+};
+
+let activeDeckKey = "A";
+let activeEngine = "yt"; // "yt" | "local"
+let isPlayingState = false;
+let triedAltIds = new Set();
+let altAttempts = 0;
+let playSessionToken = 0;
+let loadWatchdogTimer = null;
+
+function setStatusNotice(text) {
+  ["heroArtist", "cfDockArtist", "ocArtist"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  });
+}
+
+function clearLoadWatchdog() {
+  if (loadWatchdogTimer) {
+    clearTimeout(loadWatchdogTimer);
+    loadWatchdogTimer = null;
+  }
+}
+
+function startLoadWatchdog(token) {
+  clearLoadWatchdog();
+  loadWatchdogTimer = setTimeout(() => {
+    if (token !== playSessionToken || activeEngine !== "yt") return;
+    const d = getActiveDeck();
+    let st = -1;
+    let t = 0;
+    try {
+      if (d.ready && d.player) {
+        st = d.player.getPlayerState();
+        t = d.player.getCurrentTime() || 0;
+      }
+    } catch (_) {}
+    // If after 5.5s it still hasn't started playing (stuck UNSTARTED/BUFFERING/CUED), swap to an embeddable upload
+    if (st !== YT.PlayerState.PLAYING && t < 0.2) {
+      handleYtEmbedError();
+    }
+  }, 5500);
+}
+
+function getActiveDeck() { return decks[activeDeckKey]; }
+function getStandbyKey() { return activeDeckKey === "A" ? "B" : "A"; }
+function getStandbyDeck() { return decks[getStandbyKey()]; }
+
+function getTargetVolume() {
+  return Math.round(Number(document.getElementById("cfVolBar")?.value || 0.9) * 100);
+}
+
+function forceSmallQuality(player) {
+  try {
+    if (player && typeof player.setPlaybackQuality === "function") {
+      player.setPlaybackQuality("small");
+    }
+  } catch (_) {}
+}
+
+function createDeckPlayer(key, domId) {
+  const deck = decks[key];
+  deck.player = new YT.Player(domId, {
+    width: "220",
+    height: "220",
+    playerVars: {
+      autoplay: 0,
+      controls: 0,
+      disablekb: 1,
+      fs: 0,
+      iv_load_policy: 3,
+      modestbranding: 1,
+      playsinline: 1,
+      rel: 0,
+      origin: window.location.origin
+    },
+    events: {
+      onReady: (ev) => {
+        deck.ready = true;
+        forceSmallQuality(ev.target);
+        if (key === activeDeckKey) {
+          ev.target.setVolume(getTargetVolume());
+          ev.target.unMute();
+        } else {
+          ev.target.mute();
+        }
+        if (deck.pending) {
+          const { videoId, autoPlay } = deck.pending;
+          deck.pending = null;
+          if (autoPlay) {
+            ev.target.unMute();
+            ev.target.setVolume(getTargetVolume());
+            ev.target.loadVideoById({ videoId, suggestedQuality: "small" });
+          } else {
+            startStandbyPrebuffer(key, videoId);
+          }
+        }
+      },
+      onStateChange: (ev) => {
+        const s = ev.data;
+        // Standby deck silently pre-buffers then pauses at 0:00 so skip is instant
+        if (key !== activeDeckKey) {
+          if (s === YT.PlayerState.PLAYING) {
+            try {
+              ev.target.mute();
+              ev.target.pauseVideo();
+              ev.target.seekTo(0, true);
+              deck.prebuffered = true;
+              if (deck.prebufferTimer) {
+                clearTimeout(deck.prebufferTimer);
+                deck.prebufferTimer = null;
+              }
+            } catch (_) {}
+          }
+          return;
+        }
+
+        if (activeEngine !== "yt") return;
+        if (s === YT.PlayerState.BUFFERING || s === YT.PlayerState.PLAYING) {
+          forceSmallQuality(ev.target);
+        }
+        if (s === YT.PlayerState.PLAYING) {
+          clearLoadWatchdog();
+          isPlayingState = true;
+          syncAllUI();
+        } else if (s === YT.PlayerState.PAUSED) {
+          isPlayingState = false;
+          syncAllUI();
+        } else if (s === YT.PlayerState.ENDED) {
+          isPlayingState = false;
+          playNext();
+        }
+      },
+      onError: () => {
+        if (key !== activeDeckKey) {
+          // Standby deck hit an embed-blocked upcoming track — silently swap its ID before user skips!
+          handleStandbyEmbedError(key);
+          return;
+        }
+        if (activeEngine !== "yt") return;
+        handleYtEmbedError();
+      }
+    }
+  });
+}
+
+window.onYouTubeIframeAPIReady = function () {
+  createDeckPlayer("A", "ytDeckA");
+  createDeckPlayer("B", "ytDeckB");
+};
+
+function startStandbyPrebuffer(key, videoId) {
+  const deck = decks[key];
+  if (!videoId || videoId.startsWith("sp_")) return;
+  if (deck.videoId === videoId && deck.prebuffered) return;
+
+  deck.videoId = videoId;
+  deck.prebuffered = false;
+  if (deck.prebufferTimer) {
+    clearTimeout(deck.prebufferTimer);
+    deck.prebufferTimer = null;
+  }
+
+  if (!deck.ready || !deck.player) {
+    deck.pending = { videoId, autoPlay: false };
+    return;
+  }
+
+  try {
+    deck.player.mute();
+    deck.player.loadVideoById({ videoId, suggestedQuality: "small" });
+    // Safety net: pause after 1.6s even if PLAYING event didn't fire yet
+    deck.prebufferTimer = setTimeout(() => {
+      if (key !== activeDeckKey && deck.player && !deck.prebuffered) {
+        try {
+          deck.player.mute();
+          deck.player.pauseVideo();
+          deck.player.seekTo(0, true);
+          deck.prebuffered = true;
+        } catch (_) {}
+      }
+    }, 1600);
+  } catch (_) {}
+}
+
+async function handleStandbyEmbedError(key) {
+  const deck = decks[key];
+  if (!state.queue.length) return;
+  const nextIdx = (state.currentIndex + 1) % state.queue.length;
+  const nextTrack = state.queue[nextIdx];
+  if (!nextTrack || nextTrack.localUrl) return;
+  const badId = deck.videoId;
+  if (!badId || nextTrack._standbyFixed) return;
+  nextTrack._standbyFixed = true;
+  try {
+    const params = new URLSearchParams({
+      title: cleanTitle(nextTrack.title, nextTrack.artist),
+      artist: nextTrack.artist || "",
+      exclude: badId
+    });
+    const r = await fetch(`${API}/api/alt-video?${params.toString()}`);
+    if (r.ok) {
+      const d = await r.json();
+      if (d.videoId && d.videoId !== badId) {
+        nextTrack.resolvedId = d.videoId;
+        if (key !== activeDeckKey) {
+          startStandbyPrebuffer(key, d.videoId);
+        }
+      }
+    }
+  } catch (_) {}
+}
+
+async function prebufferUpcoming(currentIdx, token) {
+  if (state.queue.length <= 1) return;
+
+  // 1. Pre-resolve up to 3 upcoming Spotify (sp_...) tracks in a single concurrent batch
+  const upcomingTracks = [];
+  for (let step = 1; step <= Math.min(3, state.queue.length - 1); step++) {
+    const t = state.queue[(currentIdx + step) % state.queue.length];
+    if (t && !t.localUrl && !t.resolvedId && t.videoId.startsWith("sp_")) {
+      upcomingTracks.push(t);
+    }
+  }
+
+  if (upcomingTracks.length) {
+    try {
+      const r = await fetch(`${API}/api/resolve-batch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tracks: upcomingTracks.map(t => ({
+            videoId: t.videoId,
+            title: cleanTitle(t.title, t.artist),
+            artist: t.artist || ""
+          }))
+        })
+      });
+      if (token !== playSessionToken) return;
+      if (r.ok) {
+        const data = await r.json();
+        const map = data.resolved || {};
+        upcomingTracks.forEach(t => {
+          if (map[t.videoId]) t.resolvedId = map[t.videoId];
+        });
+      }
+    } catch (_) {}
+  }
+
+  if (token !== playSessionToken) return;
+
+  // 2. Pre-buffer the immediate next track on the standby deck
+  const nextTrack = state.queue[(currentIdx + 1) % state.queue.length];
+  if (!nextTrack || nextTrack.localUrl) return;
+  const nextId = nextTrack.resolvedId || nextTrack.videoId;
+  if (nextId && !nextId.startsWith("sp_")) {
+    startStandbyPrebuffer(getStandbyKey(), nextId);
+  }
+}
+
+async function handleYtEmbedError() {
+  clearLoadWatchdog();
+  const cur = state.queue[state.currentIndex];
+  if (!cur) return;
+  const token = playSessionToken;
+
+  if (altAttempts < 4) {
+    altAttempts += 1;
+    setStatusNotice(`${cur.artist} • Switching to playable source (${altAttempts}/4)...`);
+    try {
+      const params = new URLSearchParams({
+        title: cleanTitle(cur.title, cur.artist),
+        artist: cur.artist || "",
+        exclude: Array.from(triedAltIds).join(",")
+      });
+      const r = await fetch(`${API}/api/alt-video?${params.toString()}`);
+      if (token !== playSessionToken) return;
+      if (r.ok) {
+        const d = await r.json();
+        if (d.videoId && !triedAltIds.has(d.videoId)) {
+          triedAltIds.add(d.videoId);
+          cur.resolvedId = d.videoId;
+          loadIntoActiveDeck(d.videoId, token);
+          return;
+        }
+      }
+    } catch (_) {}
+  }
+
+  setStatusNotice(`${cur.artist} • Track unavailable, skipping...`);
+  if (state.queue.length > 1) {
+    setTimeout(() => {
+      if (token === playSessionToken) playNext();
+    }, 800);
+  }
+}
+
+function loadIntoActiveDeck(videoId, token = playSessionToken) {
+  const standbyKey = getStandbyKey();
+  const standby = decks[standbyKey];
+  const current = getActiveDeck();
+
+  startLoadWatchdog(token);
+
+  // Instant A/B Deck Swap ONLY if standby genuinely finished pre-buffering this exact track
+  if (standby.ready && standby.player && standby.videoId === videoId && standby.prebuffered) {
+    if (standby.prebufferTimer) {
+      clearTimeout(standby.prebufferTimer);
+      standby.prebufferTimer = null;
+    }
+    try {
+      if (current.ready && current.player) {
+        current.player.mute();
+        current.player.pauseVideo();
+      }
+    } catch (_) {}
+
+    activeDeckKey = standbyKey;
+    const newActive = getActiveDeck();
+    newActive.prebuffered = false;
+    try {
+      newActive.player.unMute();
+      newActive.player.setVolume(getTargetVolume());
+      forceSmallQuality(newActive.player);
+      newActive.player.seekTo(0, true);
+      newActive.player.playVideo();
+    } catch (_) {}
+    return;
+  }
+
+  // Standard load on active deck
+  current.videoId = videoId;
+  current.prebuffered = false;
+  if (current.ready && current.player && typeof current.player.loadVideoById === "function") {
+    try {
+      current.player.unMute();
+      current.player.setVolume(getTargetVolume());
+      current.player.loadVideoById({ videoId, suggestedQuality: "small" });
+    } catch (_) {}
+  } else {
+    current.pending = { videoId, autoPlay: true };
+  }
+}
+
+function getCurrentTimeSec() {
+  if (activeEngine === "local") return isFinite(audio.currentTime) ? audio.currentTime : 0;
+  const d = getActiveDeck();
+  if (d.ready && d.player && typeof d.player.getCurrentTime === "function") {
+    const t = d.player.getCurrentTime();
+    return isFinite(t) ? t : 0;
+  }
+  return 0;
+}
+
+function getDurationSec() {
+  if (activeEngine === "local") return isFinite(audio.duration) ? audio.duration : 0;
+  const d = getActiveDeck();
+  if (d.ready && d.player && typeof d.player.getDuration === "function") {
+    const dur = d.player.getDuration();
+    return isFinite(dur) ? dur : 0;
+  }
+  return 0;
+}
+
+function seekToSeconds(sec) {
+  if (!isFinite(sec) || sec < 0) return;
+  if (activeEngine === "local") {
+    if (isFinite(audio.duration)) {
+      audio.currentTime = sec;
+      if (audio.paused) audio.play().catch(() => {});
+    }
+  } else {
+    const d = getActiveDeck();
+    if (d.ready && d.player && typeof d.player.seekTo === "function") {
+      d.player.seekTo(sec, true);
+      if (!isPlayingState) d.player.playVideo();
+    }
+  }
+}
+
 function playQueue(tracks, idx = 0) {
   if (!tracks.length) return;
   state.queue = tracks;
   playIndex(idx);
 }
 
-function playIndex(idx) {
+async function playIndex(idx) {
   if (idx < 0 || idx >= state.queue.length) return;
   state.currentIndex = idx;
   const track = state.queue[idx];
+  const token = ++playSessionToken;
 
   state.history = state.history.filter(h => h.videoId !== track.videoId);
   state.history.unshift(track);
   saveState();
 
-  audio.pause();
-  audio.src = track.localUrl || `${API}/api/stream/${encodeURIComponent(track.videoId)}`;
-  audio.load();
-  audio.play().catch(() => {});
+  fetchLyricsForTrack(track);
 
-  if (state.queue.length > 1) {
-    const nextT = state.queue[(idx + 1) % state.queue.length];
-    if (nextT && !nextT.localUrl) {
-      fetch(`${API}/api/prefetch/${encodeURIComponent(nextT.videoId)}`).catch(() => {});
+  if (track.localUrl) {
+    activeEngine = "local";
+    ["A", "B"].forEach(k => {
+      if (decks[k].ready && decks[k].player) {
+        try { decks[k].player.pauseVideo(); } catch (_) {}
+      }
+    });
+    audio.pause();
+    audio.muted = false;
+    if (audio.volume === 0) audio.volume = 0.9;
+    audio.src = track.localUrl;
+    audio.load();
+    audio.play().catch(() => {});
+    syncAllUI();
+    return;
+  }
+
+  activeEngine = "yt";
+  audio.pause();
+  audio.removeAttribute("src");
+  triedAltIds = new Set();
+  altAttempts = 0;
+  isPlayingState = true;
+  syncAllUI();
+
+  let targetId = track.resolvedId || track.videoId;
+  if (targetId.startsWith("sp_")) {
+    setStatusNotice(`${track.artist} • Matching track...`);
+    try {
+      const params = new URLSearchParams({
+        videoId: track.videoId,
+        title: cleanTitle(track.title, track.artist),
+        artist: track.artist || ""
+      });
+      const r = await fetch(`${API}/api/resolve-id?${params.toString()}`);
+      if (token !== playSessionToken) return;
+      if (!r.ok) throw new Error("Match failed");
+      const d = await r.json();
+      targetId = d.videoId;
+      track.resolvedId = targetId;
+    } catch (_) {
+      if (token === playSessionToken && state.queue.length > 1) playNext();
+      return;
     }
   }
-  fetchLyricsForTrack(track);
+
+  triedAltIds.add(targetId);
+  loadIntoActiveDeck(targetId, token);
   syncAllUI();
+
+  // Pre-resolve upcoming Spotify tracks & pre-buffer next track on standby deck
+  setTimeout(() => {
+    if (token === playSessionToken) prebufferUpcoming(idx, token);
+  }, 350);
 }
 
 function togglePlay() {
-  if (!audio.src && state.queue.length) { playIndex(state.currentIndex); return; }
-  if (audio.paused) audio.play().catch(() => {});
-  else audio.pause();
-  syncAllUI();
+  if (!state.queue.length) return;
+  if (activeEngine === "local") {
+    if (!audio.src) { playIndex(state.currentIndex); return; }
+    if (audio.paused) audio.play().catch(() => {});
+    else audio.pause();
+    syncAllUI();
+    return;
+  }
+  const d = getActiveDeck();
+  if (!d.videoId) {
+    playIndex(state.currentIndex);
+    return;
+  }
+  if (d.ready && d.player && typeof d.player.getPlayerState === "function") {
+    const st = d.player.getPlayerState();
+    if (st === YT.PlayerState.PLAYING) {
+      d.player.pauseVideo();
+      isPlayingState = false;
+    } else {
+      d.player.unMute();
+      d.player.setVolume(getTargetVolume());
+      d.player.playVideo();
+      isPlayingState = true;
+    }
+    syncAllUI();
+  }
 }
 
 function playNext() {
@@ -328,33 +778,46 @@ function playPrev() {
   playIndex((state.currentIndex - 1 + state.queue.length) % state.queue.length);
 }
 
-audio.addEventListener("play", syncAllUI);
-audio.addEventListener("pause", syncAllUI);
-audio.addEventListener("ended", playNext);
+audio.addEventListener("play", () => { if (activeEngine === "local") { isPlayingState = true; syncAllUI(); } });
+audio.addEventListener("pause", () => { if (activeEngine === "local") { isPlayingState = false; syncAllUI(); } });
+audio.addEventListener("ended", () => { if (activeEngine === "local") playNext(); });
 
-audio.addEventListener("timeupdate", () => {
-  if (!isFinite(audio.duration)) return;
-  const pct = (audio.currentTime / audio.duration) * 100;
-  document.getElementById("spSeekBar").value = pct;
-  document.getElementById("cfSeekBar").value = pct;
-  document.getElementById("ocSeek").value = pct;
-  document.getElementById("spCurTime").textContent = fmtTime(audio.currentTime);
-  document.getElementById("spDurTime").textContent = fmtTime(audio.duration);
-  document.getElementById("ocCur").textContent = fmtTime(audio.currentTime);
-  document.getElementById("ocDur").textContent = fmtTime(audio.duration);
-  updateActiveLyric(audio.currentTime);
-});
+function updateProgressUI() {
+  const cur = getCurrentTimeSec();
+  const dur = getDurationSec();
+  if (dur > 0) {
+    const pct = Math.min(100, Math.max(0, (cur / dur) * 100));
+    document.getElementById("spSeekBar").value = pct;
+    document.getElementById("cfSeekBar").value = pct;
+    document.getElementById("ocSeek").value = pct;
+    document.getElementById("spCurTime").textContent = fmtTime(cur);
+    document.getElementById("spDurTime").textContent = fmtTime(dur);
+    document.getElementById("ocCur").textContent = fmtTime(cur);
+    document.getElementById("ocDur").textContent = fmtTime(dur);
+    updateActiveLyric(cur);
+  }
+}
+
+audio.addEventListener("timeupdate", () => { if (activeEngine === "local") updateProgressUI(); });
+setInterval(() => { if (activeEngine === "yt" && isPlayingState) updateProgressUI(); }, 250);
 
 ["spSeekBar", "cfSeekBar", "ocSeek"].forEach(id => {
   document.getElementById(id).addEventListener("input", (e) => {
-    if (isFinite(audio.duration)) {
-      audio.currentTime = (Number(e.target.value) / 100) * audio.duration;
+    const dur = getDurationSec();
+    if (dur > 0) {
+      seekToSeconds((Number(e.target.value) / 100) * dur);
     }
   });
 });
 
 document.getElementById("cfVolBar").addEventListener("input", (e) => {
-  audio.volume = Number(e.target.value);
+  const val = Number(e.target.value);
+  audio.volume = val;
+  const d = getActiveDeck();
+  if (d.ready && d.player && typeof d.player.setVolume === "function") {
+    d.player.setVolume(Math.round(val * 100));
+    if (val > 0) d.player.unMute();
+  }
 });
 
 window.addEventListener("keydown", (e) => {
@@ -441,7 +904,7 @@ function renderAlbumDetail() {
 // ------------------------------------------------------------------
 function syncAllUI() {
   const cur = state.queue[state.currentIndex];
-  const playing = !audio.paused && !!audio.src;
+  const playing = isPlayingState;
 
   if (cur && cur.thumbnail) {
     ambientBg.style.backgroundImage = `url('${cur.thumbnail}')`;
@@ -500,13 +963,21 @@ function syncAllUI() {
 
   // Right Column Grid (Albums vs Tracks)
   const lyricsSec = document.getElementById("lyricsSection");
+  const importSec = document.getElementById("importSection");
   const mainGridSec = document.getElementById("mainGridSection");
   if (state.view === "lyrics") {
     lyricsSec.style.display = "block";
+    importSec.style.display = "none";
     mainGridSec.style.display = "none";
     if (cur && lyricsState.videoId !== cur.videoId) fetchLyricsForTrack(cur);
+  } else if (state.view === "import") {
+    lyricsSec.style.display = "none";
+    importSec.style.display = "block";
+    mainGridSec.style.display = "none";
+    renderImportedPlaylists();
   } else {
     lyricsSec.style.display = "none";
+    importSec.style.display = "none";
     mainGridSec.style.display = "block";
   }
 
@@ -537,8 +1008,14 @@ function syncAllUI() {
       });
     }
   } else {
-    const list = state.view === "liked" ? state.liked : state.queue;
-    heading.textContent = state.view === "liked" ? `Liked Songs (${state.liked.length})` : (state.view === "blend" ? "Blended Mix" : "You might like");
+    const list = state.view === "liked"
+      ? state.liked
+      : (state.view === "search" ? state.searchResults : state.queue);
+    heading.textContent = state.view === "liked"
+      ? `Liked Songs (${state.liked.length})`
+      : (state.view === "search"
+        ? `Search: "${state.searchQuery}" (${state.searchResults.length})`
+        : (state.view === "blend" ? "Blended Mix" : "You might like"));
     list.slice(0, maxCards).forEach((t, i) => {
       const card = document.createElement("div");
       card.className = "poster-card";
@@ -566,7 +1043,8 @@ function syncAllUI() {
       const abs = Math.abs(offset);
       const p = document.createElement("div");
       p.className = "cf-poster" + (offset === 0 ? " center" : "");
-      p.style.transform = `translate3d(${offset * 155}px, 0, ${-abs * 115}px) scale(${offset === 0 ? 1 : (abs === 1 ? 0.86 : 0.72)}) rotateY(${offset * -15}deg)`;
+      const stepX = Math.min(235, Math.max(155, Math.round(window.innerWidth * 0.175)));
+      p.style.transform = `translate3d(${offset * stepX}px, 0, ${-abs * 130}px) scale(${offset === 0 ? 1 : (abs === 1 ? 0.84 : 0.68)}) rotateY(${offset * -16}deg)`;
       p.style.opacity = offset === 0 ? 1 : (abs === 1 ? 0.85 : 0.56);
       p.style.zIndex = 10 - abs;
       p.innerHTML = `
@@ -606,27 +1084,49 @@ function syncAllUI() {
 // ------------------------------------------------------------------
 // SEARCH (FETCHES BOTH TRACKS AND ALBUMS IN PARALLEL)
 // ------------------------------------------------------------------
+let searchReqToken = 0;
+
 async function runSearch(q) {
   const clean = q.trim();
   if (!clean) return;
+  const reqId = ++searchReqToken;
   state.activeAlbum = null;
   document.getElementById("albumDetailSection").style.display = "none";
+  state.searchQuery = clean;
+
+  if (state.view !== "albums") {
+    state.view = "search";
+    document.querySelectorAll(".tab-pill, .rail-btn").forEach(b => b.classList.remove("active"));
+    const gh = document.getElementById("gridHeading");
+    if (gh) gh.textContent = `Searching "${clean}"...`;
+  }
+
+  // Fire albums fetch completely in background so audio starts immediately
+  fetch(`${API}/api/albums?q=${encodeURIComponent(clean)}`)
+    .then(r => r.json())
+    .then(albumRes => {
+      if (reqId !== searchReqToken) return;
+      if (albumRes.albums && albumRes.albums.length) {
+        state.albums = albumRes.albums;
+        if (state.view === "albums") syncAllUI();
+      }
+    })
+    .catch(() => {});
 
   try {
-    const [trackRes, albumRes] = await Promise.all([
-      fetch(`${API}/api/search?q=${encodeURIComponent(clean)}`).then(r => r.json()).catch(() => ({ tracks: [] })),
-      fetch(`${API}/api/albums?q=${encodeURIComponent(clean)}`).then(r => r.json()).catch(() => ({ albums: [] }))
-    ]);
-    if (albumRes.albums && albumRes.albums.length) {
-      state.albums = albumRes.albums;
-    }
-    if (trackRes.tracks && trackRes.tracks.length) {
-      if (state.view !== "albums") state.view = "discover";
-      playQueue(trackRes.tracks, 0);
+    const trackRes = await fetch(`${API}/api/search?q=${encodeURIComponent(clean)}`)
+      .then(r => r.json())
+      .catch(() => ({ tracks: [] }));
+    if (reqId !== searchReqToken) return;
+    state.searchResults = trackRes.tracks || [];
+    if (state.searchResults.length) {
+      playQueue(state.searchResults, 0);
     } else {
       syncAllUI();
     }
-  } catch (_) {}
+  } catch (_) {
+    if (reqId === searchReqToken) syncAllUI();
+  }
 }
 
 document.getElementById("spatialSearchForm").addEventListener("submit", (e) => {
@@ -708,7 +1208,7 @@ function openLyricsModal() {
   const cur = state.queue[state.currentIndex];
   if (cur && lyricsState.videoId !== cur.videoId) fetchLyricsForTrack(cur);
   lyricsModal.classList.add("open");
-  updateActiveLyric(audio.currentTime);
+  updateActiveLyric(getCurrentTimeSec());
 }
 document.getElementById("cfLyricsBtn").onclick = openLyricsModal;
 document.getElementById("ocLyricsBtn").onclick = openLyricsModal;
@@ -749,6 +1249,101 @@ document.getElementById("localMp3Input").addEventListener("change", (e) => {
   playQueue(tracks, 0);
 });
 
+
+// ------------------------------------------------------------------
+// SPOTIFY & YOUTUBE MUSIC IMPORTER
+// ------------------------------------------------------------------
+function renderImportedPlaylists() {
+  const grid = document.getElementById("importedGrid");
+  const head = document.getElementById("importedHeading");
+  if (!grid) return;
+  head.textContent = `Imported Playlists (${state.importedPlaylists.length})`;
+  grid.innerHTML = "";
+
+  if (!state.importedPlaylists.length) {
+    grid.innerHTML = `<div style="grid-column:1/-1; padding:24px; text-align:center; color:var(--text-sub); font-size:0.84rem;">No playlists imported yet. Paste a Spotify or YouTube Music link above.</div>`;
+    return;
+  }
+
+  state.importedPlaylists.forEach((pl) => {
+    const card = document.createElement("div");
+    card.className = "poster-card";
+    const srcCls = pl.source === "Spotify" ? "spotify" : "ytmusic";
+    card.innerHTML = `
+      <span class="source-tag ${srcCls}">${escapeHtml(pl.source)}</span>
+      <img loading="lazy" class="${pl.isSquare ? '' : 'crop-yt'}" src="${pl.thumbnail || '/assets/logo.png'}" alt="" />
+      <div class="poster-overlay">
+        <div class="poster-title">${escapeHtml(pl.name)}</div>
+        <div class="poster-sub">${pl.tracks.length} tracks</div>
+      </div>`;
+    card.onclick = () => {
+      state.activeAlbum = {
+        title: pl.name,
+        artist: `${pl.source} Import`,
+        year: `${pl.tracks.length} tracks`,
+        thumbnail: pl.thumbnail,
+        isSquare: pl.isSquare,
+        tracks: pl.tracks
+      };
+      renderAlbumDetail();
+    };
+    grid.appendChild(card);
+  });
+}
+
+document.getElementById("importForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const inp = document.getElementById("importUrlInput");
+  const statusEl = document.getElementById("importStatus");
+  const btn = document.getElementById("importSubmitBtn");
+  const url = inp.value.trim();
+  if (!url) return;
+
+  btn.disabled = true;
+  btn.textContent = "Importing...";
+  statusEl.className = "import-status";
+  statusEl.textContent = "Fetching playlist tracks...";
+
+  try {
+    const r = await fetch(`${API}/api/import`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url })
+    });
+    const data = await r.json();
+    if (!r.ok) {
+      throw new Error(data.detail || "Import failed");
+    }
+
+    // Save or replace existing import with same ID
+    state.importedPlaylists = state.importedPlaylists.filter(p => p.id !== data.id);
+    state.importedPlaylists.unshift(data);
+    saveState();
+
+    inp.value = "";
+    statusEl.className = "import-status ok";
+    statusEl.textContent = `Imported "${data.name}" (${data.tracks.length} tracks from ${data.source})`;
+    renderImportedPlaylists();
+
+    // Open the imported playlist tracklist right away
+    state.activeAlbum = {
+      title: data.name,
+      artist: `${data.source} Import`,
+      year: `${data.tracks.length} tracks`,
+      thumbnail: data.thumbnail,
+      isSquare: data.isSquare,
+      tracks: data.tracks
+    };
+    renderAlbumDetail();
+  } catch (err) {
+    statusEl.className = "import-status err";
+    statusEl.textContent = err.message || "Could not import that link.";
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Import";
+  }
+});
+
 // Boot
 if (state.expandedWindow) {
   document.body.classList.add("expanded");
@@ -756,17 +1351,27 @@ if (state.expandedWindow) {
   document.getElementById("railExpand").textContent = "⤡";
 }
 setMode(state.mode);
-(async function boot() {
-  try {
-    const [tr, al] = await Promise.all([
-      fetch(`${API}/api/search?q=${encodeURIComponent("The Weeknd After Hours")}`).then(r => r.json()),
-      fetch(`${API}/api/albums?q=${encodeURIComponent("The Weeknd")}`).then(r => r.json())
-    ]);
-    if (al.albums && al.albums.length) state.albums = al.albums;
-    if (tr.tracks && tr.tracks.length) {
-      state.queue = tr.tracks;
-      state.currentIndex = 0;
-      syncAllUI();
-    }
-  } catch (_) {}
+(function boot() {
+  fetch(`${API}/api/search?q=${encodeURIComponent("The Weeknd After Hours")}`)
+    .then(r => r.json())
+    .then(tr => {
+      if (tr.tracks && tr.tracks.length && !state.queue.length) {
+        state.queue = tr.tracks;
+        state.currentIndex = 0;
+        syncAllUI();
+      }
+    })
+    .catch(() => {});
+
+  fetch(`${API}/api/albums?q=${encodeURIComponent("The Weeknd")}`)
+    .then(r => r.json())
+    .then(al => {
+      if (al.albums && al.albums.length) {
+        state.albums = al.albums;
+        if (state.view === "albums") syncAllUI();
+      }
+    })
+    .catch(() => {});
 })();
+
+window.addEventListener("resize", () => { if (state.mode === "coverflow") syncAllUI(); });
