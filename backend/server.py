@@ -1,5 +1,6 @@
 import asyncio
 import mimetypes
+import os
 import re
 import time
 from pathlib import Path
@@ -34,6 +35,19 @@ ALBUM_SEARCH_CACHE: Dict[str, Tuple[List[Dict[str, Any]], float]] = {}
 ALBUM_DETAIL_CACHE: Dict[str, Tuple[Dict[str, Any], float]] = {}
 LYRICS_CACHE: Dict[str, Tuple[Dict[str, Any], float]] = {}
 STREAM_TTL = 1500
+
+def _get_cookie_file() -> Optional[str]:
+    candidates = [
+        os.environ.get("YT_COOKIES_PATH", ""),
+        "/etc/secrets/cookies.txt",
+        str(Path(__file__).resolve().parent / "cookies.txt"),
+        str(ROOT_DIR / "cookies.txt"),
+    ]
+    for path in candidates:
+        if path and Path(path).is_file() and Path(path).stat().st_size > 10:
+            return path
+    return None
+
 SEARCH_TTL = 600
 
 
@@ -580,11 +594,13 @@ async def _resolve_audio_url(video_id: str) -> Tuple[str, str, Dict[str, str]]:
             {"extractor_args": {"youtube": {"player_client": ["visionos", "android_vr"]}}},
             {},
         ]:
+            cookie_file = _get_cookie_file()
             opts = {
                 "format": "bestaudio[ext=m4a]/bestaudio/best/18",
                 "quiet": True,
                 "no_warnings": True,
                 "noplaylist": True,
+                **({"cookiefile": cookie_file} if cookie_file else {}),
                 **extra,
             }
             try:
@@ -616,12 +632,14 @@ def _download_to_cache(video_id: str) -> Path:
     if existing:
         return existing
     out_tmpl = str(CACHE_DIR / f"{video_id}.%(ext)s")
+    cookie_file = _get_cookie_file()
     opts = {
         "format": "bestaudio[ext=m4a]/bestaudio/best/18",
         "outtmpl": out_tmpl,
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
+        **({"cookiefile": cookie_file} if cookie_file else {}),
     }
     with yt_dlp.YoutubeDL(opts) as ydl:
         ydl.download([f"https://www.youtube.com/watch?v={video_id}"])

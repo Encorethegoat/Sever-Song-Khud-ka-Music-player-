@@ -29,3 +29,7 @@ android/.cxx/
 Thumbs.db
 desktop.ini
 *.log
+
+# YouTube Cookies (never commit)
+cookies.txt
+backend/cookies.txt
