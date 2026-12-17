@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Squad Beats</title>
+  <link rel="icon" type="image/png" href="/assets/logo.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body data-mode="spatial">
+
+  <div id="ambientBg" class="ambient-bg" style="background-image:url('/assets/logo.png');"></div>
+  <div class="ambient-tint"></div>
+
+  <!-- ============================================================
+       MODE 1: SPATIAL WINDOW
+       ============================================================ -->
+  <div id="mode-spatial" class="mode-screen">
+    <aside class="spatial-rail">
+      <button class="rail-btn active" data-view="discover" title="Discover">⌂</button>
+      <button class="rail-btn" data-view="albums" title="Albums">◉</button>
+      <button class="rail-btn" data-view="liked" title="Liked">♥</button>
+      <button class="rail-btn" data-view="lyrics" title="Synced Lyrics">♪</button>
+      <button class="rail-btn" data-view="blend" title="Blend">◎</button>
+      <button class="rail-btn" id="railCoverFlow" title="CoverFlow">▤</button>
+      <button class="rail-btn" id="railOcean" title="Focus Card">✦</button>
+      <button class="rail-btn" id="railExpand" title="Expand Window (F)">⤢</button>
+    </aside>
+
+    <main class="spatial-window">
+      <header class="spatial-topbar">
+        <form id="spatialSearchForm" class="spatial-search">
+          <span style="opacity:0.65;">⌕</span>
+          <input id="spatialSearchInput" type="text" placeholder="Search songs, albums, artists..." autocomplete="off" />
+        </form>
+
+        <nav class="spatial-tabs">
+          <button class="tab-pill active" data-view="discover">Discover</button>
+          <button class="tab-pill" data-view="albums">Albums</button>
+          <button class="tab-pill" data-view="liked">Liked</button>
+          <button class="tab-pill" data-view="lyrics">Lyrics</button>
+          <button class="tab-pill" data-view="blend">Blend</button>
+          <button class="tab-pill" id="switchCoverFlowBtn">CoverFlow</button>
+          <button class="tab-pill" id="switchOceanBtn">Focus</button>
+        </nav>
+
+        <div class="topbar-right">
+          <button id="expandBtn" class="rail-btn" title="Expand / Collapse (F)">⤢</button>
+          <div class="profile-pill" id="loadMp3Trigger" title="Load MP3s from Device">
+            <img src="/assets/logo.png" alt="Squad Beats" />
+            <span style="font-family:var(--font-display); font-size:0.78rem; font-weight:700;">Squad Beats</span>
+            <input id="localMp3Input" type="file" accept="audio/*" multiple hidden />
+          </div>
+        </div>
+      </header>
+
+      <div class="spatial-body">
+        <!-- Left Column -->
+        <div class="spatial-col-left">
+          <div>
+            <div class="sub-head">
+              <span>Up Next</span>
+              <button id="expandQueueBtn" class="link-btn">See all</button>
+            </div>
+            <div id="upNextCards"></div>
+          </div>
+          <div>
+            <div class="sub-head"><span>Continue Listening</span></div>
+            <div id="continueList"></div>
+          </div>
+        </div>
+
+        <!-- Right Column -->
+        <div class="spatial-col-right">
+          <!-- Default Hero Banner -->
+          <div id="heroBanner" class="hero-banner">
+            <img id="heroImg" class="hero-banner-bg crop-yt" src="/assets/logo.png" alt="" />
+            <div class="hero-banner-grad"></div>
+            <div class="hero-content">
+              <span class="hero-badge">Now Playing</span>
+              <div id="heroTitle" class="hero-title">Squad Beats</div>
+              <div id="heroArtist" class="hero-sub">Search any song or album to begin</div>
+              <div class="hero-actions">
+                <button id="heroPlayBtn" class="btn-accent">▶ Play</button>
+                <button id="heroLikeBtn" class="btn-glass">♡ Save</button>
+                <button id="heroNextBtn" class="btn-glass">⏭ Next</button>
+                <button id="heroLyricsBtn" class="btn-glass">♪ Lyrics</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Album Detail Container (shown when an Album is opened) -->
+          <div id="albumDetailSection" style="display:none;"></div>
+
+          <!-- Synced Lyrics Container (shown in Lyrics tab) -->
+          <div id="lyricsSection" style="display:none;">
+            <div class="sub-head"><span>Synced Lyrics</span><span id="lyricsMeta" style="font-size:0.74rem; color:var(--text-sub); font-weight:500;">Tap any line to jump</span></div>
+            <div id="lyricsPanel" class="lyrics-panel"></div>
+          </div>
+
+          <!-- Main Grid Section (Tracks or Albums) -->
+          <div id="mainGridSection">
+            <div class="sub-head" style="margin-top:2px;">
+              <div style="display:flex; align-items:center; gap:10px;">
+                <span id="gridHeading">You might like</span>
+                <button id="toggleExpandGridBtn" class="link-btn">Show more</button>
+              </div>
+              <div style="display:flex; align-items:center; gap:8px; width:240px;">
+                <span id="spCurTime" class="time-mono">0:00</span>
+                <input id="spSeekBar" type="range" min="0" max="100" value="0" style="flex:1;" />
+                <span id="spDurTime" class="time-mono">0:00</span>
+              </div>
+            </div>
+            <div id="posterGrid" class="poster-grid"></div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- ============================================================
+       MODE 2: COVERFLOW STAGE
+       ============================================================ -->
+  <div id="mode-coverflow" class="mode-screen">
+    <div class="cf-topbar">
+      <button class="icon-btn" id="cfToSpatial" title="Spatial Window">⊞</button>
+      <button class="icon-btn" id="cfPrevTop">‹</button>
+      <button class="icon-btn" id="cfNextTop">›</button>
+      <form id="cfSearchForm">
+        <input id="cfSearchInput" class="cf-search-pill" type="text" placeholder="Search songs or albums..." autocomplete="off" />
+      </form>
+      <button class="icon-btn" id="cfToOcean" title="Focus Card">✦</button>
+    </div>
+
+    <div id="cfStage" class="cf-stage"></div>
+
+    <div class="cf-dock">
+      <div style="display:flex; align-items:center; gap:4px;">
+        <button id="cfPrevBtn" class="icon-btn">⏮</button>
+        <button id="cfPlayBtn" class="icon-btn" style="font-size:1.25rem;">▶</button>
+        <button id="cfNextBtn" class="icon-btn">⏭</button>
+      </div>
+
+      <div class="cf-dock-inner">
+        <div class="cf-dock-thumb">
+          <img id="cfDockArt" src="/assets/logo.png" alt="" />
+        </div>
+        <div style="flex:1; min-width:0;">
+          <div id="cfDockTitle" style="font-family:var(--font-display); font-size:0.82rem; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Squad Beats</div>
+          <div id="cfDockArtist" style="font-size:0.7rem; opacity:0.72; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Select a track</div>
+        </div>
+        <input id="cfSeekBar" type="range" min="0" max="100" value="0" style="width:92px;" />
+      </div>
+
+      <div style="display:flex; align-items:center; gap:4px;">
+        <button id="cfLyricsBtn" class="icon-btn" title="Lyrics">♪</button>
+        <button id="cfLikeBtn" class="icon-btn">♡</button>
+        <input id="cfVolBar" type="range" min="0" max="1" step="0.05" value="0.9" style="width:62px;" />
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================
+       MODE 3: ADAPTIVE FOCUS CARD
+       ============================================================ -->
+  <div id="mode-ocean" class="mode-screen">
+    <nav class="ocean-nav">
+      <div class="ocean-nav-links">
+        <span id="ocToSpatial">Spatial</span>
+        <span id="ocToCoverFlow">CoverFlow</span>
+        <span style="opacity:1; font-weight:800;">Music</span>
+      </div>
+      <span id="ocQuickSearch" style="cursor:pointer; letter-spacing:2px;">•••</span>
+    </nav>
+
+    <div class="ocean-card">
+      <div class="ocean-card-top">
+        <div class="ocean-art-wrap">
+          <img id="ocArt" src="/assets/logo.png" alt="" />
+        </div>
+        <div style="flex:1; min-width:0;">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+            <div id="ocTitle" style="font-family:var(--font-display); font-size:1.08rem; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Squad Beats</div>
+            <span id="ocLikeCheck" class="ocean-check" title="Save">✓</span>
+          </div>
+          <div id="ocArtist" style="font-size:0.84rem; color:rgba(255,255,255,0.72); margin-top:2px;">Select a song</div>
+          <div style="margin-top:12px; display:flex; align-items:center; gap:8px;">
+            <span id="ocCur" class="time-mono">0:00</span>
+            <input id="ocSeek" type="range" min="0" max="100" value="0" style="flex:1;" />
+            <span id="ocDur" class="time-mono">0:00</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="ocean-card-bottom">
+        <div style="display:flex; gap:8px;">
+          <button id="ocPrev" class="circle-btn">⏮</button>
+          <button id="ocPlay" class="circle-btn primary">▶</button>
+          <button id="ocNext" class="circle-btn">⏭</button>
+          <button id="ocLyricsBtn" class="circle-btn" title="Lyrics">♪</button>
+        </div>
+        <button id="ocFollowBtn" class="adaptive-pill">+ Follow</button>
+      </div>
+    </div>
+
+    <div style="font-family:var(--font-display); font-size:0.74rem; opacity:0.45;">Squad Beats</div>
+  </div>
+
+  
+  <!-- FLOATING SYNCED LYRICS OVERLAY (CoverFlow & Focus Modes) -->
+  <div id="lyricsModal" class="lyrics-modal">
+    <div class="lyrics-modal-box">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+        <div style="min-width:0;">
+          <div id="lmTitle" style="font-family:var(--font-display); font-size:1.15rem; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Lyrics</div>
+          <div id="lmArtist" style="font-size:0.8rem; color:var(--dyn-accent);">Synced to playback</div>
+        </div>
+        <button id="closeLyricsModal" class="btn-glass" style="padding:7px 16px;">Close</button>
+      </div>
+      <div id="lyricsModalScroll" class="lyrics-modal-scroll"></div>
+    </div>
+  </div>
+
+  <audio id="audioPlayer"></audio>
+  <script src="/app.js"></script>
+</body>
+</html>
