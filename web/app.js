@@ -438,7 +438,7 @@ window.onYouTubeIframeAPIReady = function () {
 
 function startStandbyPrebuffer(key, videoId) {
   const deck = decks[key];
-  if (!videoId || videoId.startsWith("sp_")) return;
+  if (!videoId || videoId.startsWith("sp_") || videoId.startsWith("js_")) return;
   if (deck.videoId === videoId && deck.prebuffered) return;
 
   deck.videoId = videoId;
@@ -475,7 +475,7 @@ async function handleStandbyEmbedError(key) {
   if (!state.queue.length) return;
   const nextIdx = (state.currentIndex + 1) % state.queue.length;
   const nextTrack = state.queue[nextIdx];
-  if (!nextTrack || nextTrack.localUrl) return;
+  if (!nextTrack || nextTrack.localUrl || nextTrack.directUrl) return;
   const badId = deck.videoId;
   if (!badId || nextTrack._standbyFixed) return;
   nextTrack._standbyFixed = true;
@@ -551,6 +551,29 @@ async function handleYtEmbedError() {
   if (!cur) return;
   const token = playSessionToken;
 
+  // Step 1: Try direct 320kbps studio stream first (bypasses all YouTube Error 150/label blocks!)
+  if (!cur._triedDirect) {
+    cur._triedDirect = true;
+    setStatusNotice(`${cur.artist} • Switching to 320kbps studio stream...`);
+    try {
+      const params = new URLSearchParams({
+        title: cleanTitle(cur.title, cur.artist),
+        artist: cur.artist || ""
+      });
+      const r = await fetch(`${API}/api/direct-audio?${params.toString()}`);
+      if (token !== playSessionToken) return;
+      if (r.ok) {
+        const d = await r.json();
+        if (d.directUrl) {
+          cur.directUrl = d.directUrl;
+          playDirectUrl(d.directUrl, token);
+          return;
+        }
+      }
+    } catch (_) {}
+  }
+
+  // Step 2: Otherwise try verified embeddable YouTube alternatives
   if (altAttempts < 4) {
     altAttempts += 1;
     setStatusNotice(`${cur.artist} • Switching to playable source (${altAttempts}/4)...`);
@@ -671,6 +694,24 @@ function playQueue(tracks, idx = 0) {
   playIndex(idx);
 }
 
+function playDirectUrl(url, token = playSessionToken) {
+  clearLoadWatchdog();
+  activeEngine = "local";
+  ["A", "B"].forEach(k => {
+    if (decks[k].ready && decks[k].player) {
+      try { decks[k].player.pauseVideo(); } catch (_) {}
+    }
+  });
+  audio.pause();
+  audio.muted = false;
+  if (audio.volume === 0) audio.volume = 0.9;
+  audio.src = url;
+  audio.load();
+  isPlayingState = true;
+  audio.play().catch(() => {});
+  syncAllUI();
+}
+
 async function playIndex(idx) {
   if (idx < 0 || idx >= state.queue.length) return;
   state.currentIndex = idx;
@@ -683,20 +724,12 @@ async function playIndex(idx) {
 
   fetchLyricsForTrack(track);
 
-  if (track.localUrl) {
-    activeEngine = "local";
-    ["A", "B"].forEach(k => {
-      if (decks[k].ready && decks[k].player) {
-        try { decks[k].player.pauseVideo(); } catch (_) {}
-      }
-    });
-    audio.pause();
-    audio.muted = false;
-    if (audio.volume === 0) audio.volume = 0.9;
-    audio.src = track.localUrl;
-    audio.load();
-    audio.play().catch(() => {});
-    syncAllUI();
+  if (track.localUrl || track.directUrl) {
+    playDirectUrl(track.localUrl || track.directUrl, token);
+    // Still pre-buffer upcoming track in background
+    setTimeout(() => {
+      if (token === playSessionToken) prebufferUpcoming(idx, token);
+    }, 350);
     return;
   }
 
@@ -721,6 +754,14 @@ async function playIndex(idx) {
       if (token !== playSessionToken) return;
       if (!r.ok) throw new Error("Match failed");
       const d = await r.json();
+      if (d.directUrl) {
+        track.directUrl = d.directUrl;
+        playDirectUrl(d.directUrl, token);
+        setTimeout(() => {
+          if (token === playSessionToken) prebufferUpcoming(idx, token);
+        }, 350);
+        return;
+      }
       targetId = d.videoId;
       track.resolvedId = targetId;
     } catch (_) {
@@ -781,6 +822,21 @@ function playPrev() {
 audio.addEventListener("play", () => { if (activeEngine === "local") { isPlayingState = true; syncAllUI(); } });
 audio.addEventListener("pause", () => { if (activeEngine === "local") { isPlayingState = false; syncAllUI(); } });
 audio.addEventListener("ended", () => { if (activeEngine === "local") playNext(); });
+audio.addEventListener("error", () => {
+  if (activeEngine !== "local") return;
+  const cur = state.queue[state.currentIndex];
+  if (!cur || cur.localUrl) return;
+  // Direct CDN stream failed — seamlessly fall back to YouTube IFrame
+  cur.directUrl = "";
+  cur._triedDirect = true;
+  activeEngine = "yt";
+  if (cur.videoId && !cur.videoId.startsWith("js_") && !cur.videoId.startsWith("sp_")) {
+    triedAltIds.add(cur.videoId);
+    loadIntoActiveDeck(cur.videoId, playSessionToken);
+  } else {
+    handleYtEmbedError();
+  }
+});
 
 function updateProgressUI() {
   const cur = getCurrentTimeSec();

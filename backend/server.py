@@ -1,4 +1,5 @@
 import asyncio
+import html as html_lib
 import json
 import os
 import re
@@ -171,6 +172,141 @@ def _parse_dur_sec(dur_str: str) -> int:
 
 
 EMBED_CACHE: Dict[str, Tuple[bool, float]] = {}
+
+SAAVN_CACHE: Dict[str, Tuple[List[Dict[str, Any]], float]] = {}
+SAAVN_APIS = (
+    "https://saavn.sumit.co/api/search/songs",
+    "https://saavn.dev/api/search/songs",
+)
+
+
+def _norm_tokens(text: str) -> set:
+    cleaned = re.sub(r"[^a-z0-9\s]", " ", (text or "").lower())
+    return {w for w in cleaned.split() if len(w) > 1 and w not in ("the", "feat", "ft", "official", "audio", "video", "lyrics", "song")}
+
+
+def _pick_best_saavn_url(dl_list: Any) -> str:
+    if not isinstance(dl_list, list) or not dl_list:
+        return ""
+    for pref in ("320kbps", "160kbps", "96kbps"):
+        for item in dl_list:
+            if isinstance(item, dict) and item.get("quality") == pref and item.get("url"):
+                return str(item["url"])
+    last = dl_list[-1]
+    return str(last.get("url") or "") if isinstance(last, dict) else ""
+
+
+def _pick_best_saavn_img(img_list: Any) -> str:
+    if not isinstance(img_list, list) or not img_list:
+        return "/assets/logo.png"
+    for pref in ("500x500", "150x150"):
+        for item in img_list:
+            if isinstance(item, dict) and item.get("quality") == pref and item.get("url"):
+                return str(item["url"])
+    last = img_list[-1]
+    return str(last.get("url") or "/assets/logo.png") if isinstance(last, dict) else "/assets/logo.png"
+
+
+def _extract_saavn_artist(item: Dict[str, Any]) -> str:
+    artists = item.get("artists")
+    if isinstance(artists, dict):
+        prim = artists.get("primary") or artists.get("all") or []
+        names = [html_lib.unescape(str(a.get("name") or "")).strip() for a in prim if isinstance(a, dict) and a.get("name")]
+        if names:
+            return ", ".join(dict.fromkeys(names))
+    raw = item.get("primaryArtists") or item.get("subtitle") or "Unknown Artist"
+    return html_lib.unescape(str(raw)).strip()
+
+
+async def _search_saavn(query: str, limit: int = 10) -> List[Dict[str, Any]]:
+    key = f"{query.strip().lower()}|{limit}"
+    now = time.time()
+    cached = SAAVN_CACHE.get(key)
+    if cached and (now - cached[1]) < SEARCH_TTL:
+        return cached[0]
+
+    client = _get_client()
+    tracks: List[Dict[str, Any]] = []
+    for base in SAAVN_APIS:
+        try:
+            r = await client.get(
+                base,
+                params={"query": query.strip(), "page": 0, "limit": limit},
+                headers={"User-Agent": "Mozilla/5.0"},
+                timeout=5.5,
+            )
+            if r.status_code != 200:
+                continue
+            payload = r.json()
+            results = (payload.get("data") or {}).get("results") or []
+            for item in results:
+                if not isinstance(item, dict):
+                    continue
+                direct_url = _pick_best_saavn_url(item.get("downloadUrl"))
+                if not direct_url:
+                    continue
+                sid = str(item.get("id") or "")
+                if not sid:
+                    continue
+                name = html_lib.unescape(str(item.get("name") or item.get("title") or "Untitled")).strip()
+                artist = _extract_saavn_artist(item)
+                try:
+                    dur_sec = max(1, int(float(item.get("duration") or 180)))
+                except Exception:
+                    dur_sec = 180
+                dur_str = f"{dur_sec // 60}:{dur_sec % 60:02d}"
+                tracks.append({
+                    "videoId": f"js_{sid}",
+                    "title": name,
+                    "artist": artist,
+                    "duration": dur_str,
+                    "durationSec": dur_sec,
+                    "thumbnail": _pick_best_saavn_img(item.get("image")),
+                    "isLetterboxed": False,
+                    "directUrl": direct_url,
+                    "source": "saavn",
+                })
+            if tracks:
+                break
+        except Exception:
+            continue
+
+    if tracks:
+        SAAVN_CACHE[key] = (tracks, now)
+    return tracks
+
+
+async def _find_direct_saavn_match(title: str, artist: str) -> Optional[Dict[str, Any]]:
+    clean_t, clean_a = _clean_lyrics_query(title, artist)
+    q = f"{clean_t} {clean_a}".strip()
+    if not q:
+        return None
+    results = await _search_saavn(q, limit=6)
+    if not results and clean_t:
+        results = await _search_saavn(clean_t, limit=6)
+    if not results:
+        return None
+
+    target_t = _norm_tokens(clean_t)
+    target_a = _norm_tokens(clean_a)
+    best_item = None
+    best_score = -1.0
+
+    for item in results:
+        cand_t = _norm_tokens(item.get("title", ""))
+        cand_a = _norm_tokens(item.get("artist", ""))
+        t_overlap = len(target_t & cand_t) / max(1, len(target_t)) if target_t else 0.0
+        a_overlap = len(target_a & cand_a) / max(1, len(target_a)) if target_a else 0.3
+        score = t_overlap * 2.0 + a_overlap
+        if score > best_score:
+            best_score = score
+            best_item = item
+
+    # Require reasonable title similarity so remixes/unrelated songs don't mismatch
+    if best_item and best_score >= 0.75:
+        return best_item
+    return None
+
 
 
 async def _is_embeddable(video_id: str) -> bool:
@@ -860,7 +996,7 @@ async def _resolve_single_sp(video_id: str, title: str, artist: str) -> Optional
 async def health():
     return {
         "status": "ok",
-        "engine": "youtube-iframe-fast",
+        "engine": "hybrid-320k-saavn+youtube-iframe",
         "http2": HTTP2_ENABLED,
         "cached_matches": len(SP_MATCH_CACHE),
     }
@@ -888,6 +1024,7 @@ async def proxy_img(url: str = Query(...)):
         "yt3.googleusercontent.com",
         "scdn.co",
         "spotifycdn.com",
+        "saavncdn.com",
     )
     if parsed.scheme not in ("http", "https") or not any(parsed.netloc.endswith(h) for h in allowed_hosts):
         raise HTTPException(status_code=400, detail="Disallowed image host")
@@ -910,7 +1047,29 @@ async def search(q: str = Query(..., min_length=1)):
     if cached and (now - cached[1]) < SEARCH_TTL:
         return {"query": q, "tracks": cached[0]}
 
-    tracks = await _search_innertube(q.strip(), 16)
+    saavn_res, yt_res = await asyncio.gather(
+        _search_saavn(q.strip(), 8),
+        _search_innertube(q.strip(), 12),
+        return_exceptions=True,
+    )
+    saavn_tracks = saavn_res if isinstance(saavn_res, list) else []
+    yt_tracks = yt_res if isinstance(yt_res, list) else []
+
+    # Merge: studio 320kbps direct tracks first, followed by YouTube tracks (remixes, live, covers)
+    merged: List[Dict[str, Any]] = []
+    seen_keys = set()
+    for t in saavn_tracks:
+        k = f"{t.get('title', '').lower().strip()}|{t.get('artist', '').lower().split(',')[0].strip()}"
+        seen_keys.add(k)
+        merged.append(t)
+    for t in yt_tracks:
+        ct, ca = _clean_lyrics_query(t.get("title", ""), t.get("artist", ""))
+        k = f"{ct.lower().strip()}|{ca.lower().strip()}"
+        if k in seen_keys and len(merged) >= 6:
+            continue
+        merged.append(t)
+
+    tracks = merged[:18]
     if tracks:
         SEARCH_CACHE[key] = (tracks, now)
         _schedule_disk_save()
@@ -1003,15 +1162,40 @@ async def import_playlist(payload: Dict[str, Any] = Body(...)):
     raise HTTPException(status_code=400, detail="Only Spotify and YouTube / YouTube Music links are supported.")
 
 
+@app.get("/api/direct-audio")
+async def get_direct_audio(
+    title: str = Query(..., min_length=1),
+    artist: str = Query(""),
+):
+    """Find a direct 320kbps JioSaavn studio stream for any track (bypasses all YouTube Error 150 blocks)."""
+    match = await _find_direct_saavn_match(title, artist)
+    if not match or not match.get("directUrl"):
+        raise HTTPException(status_code=404, detail="No direct studio stream found")
+    return {
+        "directUrl": match["directUrl"],
+        "title": match["title"],
+        "artist": match["artist"],
+        "thumbnail": match["thumbnail"],
+        "source": "saavn",
+    }
+
+
 @app.get("/api/resolve-id")
 async def resolve_id(
     videoId: str = Query(...),
     title: str = Query(""),
     artist: str = Query(""),
 ):
+    # 1. For Spotify tracks, try direct 320kbps studio stream first (instant & never embed-blocked)
+    if videoId.startswith("sp_") and title:
+        direct = await _find_direct_saavn_match(title, artist)
+        if direct and direct.get("directUrl"):
+            return {"videoId": direct["videoId"], "directUrl": direct["directUrl"], "source": "saavn"}
+
+    # 2. Fallback to verified YouTube videoId
     resolved = await _resolve_single_sp(videoId, title, artist)
     if not resolved:
-        raise HTTPException(status_code=404, detail="No YouTube match found")
+        raise HTTPException(status_code=404, detail="No playable match found")
     return {"videoId": resolved}
 
 
