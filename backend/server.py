@@ -413,6 +413,7 @@ async def _search_saavn_direct(query: str, limit: int = 10) -> List[Dict[str, An
                 "isLetterboxed": False,
                 "directUrl": direct_url,
                 "fallbackUrl": fallback_url,
+                "language": str(item.get("language") or more.get("language") or "").strip().lower(),
                 "source": "saavn",
             })
     except Exception:
@@ -471,6 +472,7 @@ async def _search_saavn(query: str, limit: int = 10) -> List[Dict[str, Any]]:
                         "isLetterboxed": False,
                         "directUrl": direct_url,
                         "fallbackUrl": fallback_url,
+                        "language": str(item.get("language") or "").strip().lower(),
                         "source": "saavn",
                     })
                 if tracks:
@@ -483,13 +485,54 @@ async def _search_saavn(query: str, limit: int = 10) -> List[Dict[str, Any]]:
     return tracks
 
 
-async def _find_direct_saavn_match(title: str, artist: str) -> Optional[Dict[str, Any]]:
+_VERSION_MARKERS = (
+    "remix", "lofi", "lo-fi", "slowed", "reverb", "cover", "acoustic",
+    "live", "instrumental", "karaoke", "mashup", "unplugged", "8d",
+    "sped up", "speed up", "dj ", "club mix", "extended", "tribute",
+    "ringtone", "pitched", "nightcore", "orchestral", "piano version",
+)
+_INDIC_LANGS = {"hindi", "punjabi", "tamil", "telugu", "bhojpuri", "marathi", "haryanvi", "bengali", "gujarati", "kannada", "malayalam", "urdu"}
+
+
+def _has_unexpected_version(req_title: str, cand_title: str) -> bool:
+    rt = (req_title or "").lower()
+    ct = (cand_title or "").lower()
+    for m in _VERSION_MARKERS:
+        if m in ct and m not in rt:
+            return True
+    return False
+
+
+def _artist_matches(target_a: set, clean_a: str, cand_artist: str, cand_title: str) -> float:
+    if not target_a:
+        return 0.4
+    cand_a = _norm_tokens(cand_artist)
+    cand_all = cand_a | _norm_tokens(cand_title)
+    overlap = len(target_a & cand_all) / max(1, len(target_a))
+    # Substring check for compact names like "the weeknd" / "krsna" / "seedhe maut"
+    ca_compact = re.sub(r"[^a-z0-9]", "", (clean_a or "").lower())
+    cand_compact = re.sub(r"[^a-z0-9]", "", (cand_artist or "").lower())
+    if ca_compact and len(ca_compact) >= 4 and (ca_compact in cand_compact or cand_compact in ca_compact):
+        overlap = max(overlap, 0.9)
+    return overlap
+
+
+async def _find_direct_saavn_match(
+    title: str,
+    artist: str,
+    duration_sec: Optional[int] = None,
+) -> Optional[Dict[str, Any]]:
     clean_t, clean_a = _clean_lyrics_query(title, artist)
     q = f"{clean_t} {clean_a}".strip()
     if not q:
         return None
-    results = await _search_saavn(q, limit=8)
-    if not results and clean_t:
+
+    # Ignore generic channel names like "Unknown Artist" or "Various Artists"
+    if clean_a.lower() in ("unknown artist", "various artists", "music", "lyrics", "device"):
+        clean_a = ""
+
+    results = await _search_saavn(q, limit=10)
+    if not results and clean_t and not clean_a:
         results = await _search_saavn(clean_t, limit=8)
     if not results:
         return None
@@ -500,16 +543,56 @@ async def _find_direct_saavn_match(title: str, artist: str) -> Optional[Dict[str
     best_score = -1.0
 
     for item in results:
-        cand_t = _norm_tokens(item.get("title", ""))
-        cand_a = _norm_tokens(item.get("artist", ""))
-        t_overlap = len(target_t & cand_t) / max(1, len(target_t)) if target_t else 0.0
-        a_overlap = len(target_a & cand_a) / max(1, len(target_a)) if target_a else 0.35
-        score = t_overlap * 2.0 + a_overlap
+        cand_title_raw = item.get("title", "")
+        cand_artist_raw = item.get("artist", "")
+        cand_lang = (item.get("language") or "").lower()
+
+        # 1. Reject unwanted remix/lofi/cover/acoustic/karaoke versions
+        if _has_unexpected_version(title, cand_title_raw):
+            continue
+
+        cand_t = _norm_tokens(cand_title_raw)
+        if not target_t or not cand_t:
+            continue
+
+        # Recall & precision on title tokens so single-word overlap doesn't hijack
+        inter_t = len(target_t & cand_t)
+        t_recall = inter_t / len(target_t)
+        t_prec = inter_t / len(cand_t)
+        if t_recall < 0.65:
+            continue
+
+        # 2. Strict artist verification whenever we know the artist
+        a_score = _artist_matches(target_a, clean_a, cand_artist_raw, cand_title_raw)
+        if target_a and a_score < 0.35:
+            continue
+
+        # 3. Language guard: if searching a non-Indic artist/title and JioSaavn returned an Indic track
+        #    without strong artist match, skip it so English tracks never turn into Hindi/Punjabi!
+        if cand_lang in _INDIC_LANGS and target_a and a_score < 0.6:
+            continue
+
+        # 4. Duration sanity check (if known)
+        dur_penalty = 0.0
+        if duration_sec and duration_sec > 30:
+            c_dur = int(item.get("durationSec") or 0)
+            if c_dur > 0:
+                diff = abs(c_dur - duration_sec)
+                if diff > 60:
+                    continue
+                if diff > 25:
+                    dur_penalty = 0.35
+
+        score = (t_recall * 1.6) + (t_prec * 0.6) + (a_score * 1.4) - dur_penalty
+        if cand_lang == "english" and target_a and a_score >= 0.5:
+            score += 0.15
+
         if score > best_score:
             best_score = score
             best_item = item
 
-    if best_item and best_score >= 0.70:
+    # High confidence threshold so wrong songs NEVER hijack playback
+    if best_item and best_score >= 1.85:
         return best_item
     return None
 
@@ -967,6 +1050,31 @@ async def _fetch_album_detail(album_id: str) -> Dict[str, Any]:
     except Exception:
         pass
 
+    # 3. HTML ytInitialData fallback for public YouTube playlists when browse API returns empty
+    if not tracks:
+        try:
+            clean_list_id = album_id[2:] if album_id.startswith("VL") else album_id
+            r_html = await client.get(
+                f"https://www.youtube.com/playlist?list={clean_list_id}",
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                    "Accept-Language": "en-US,en;q=0.9",
+                },
+                timeout=10.0,
+            )
+            if r_html.status_code == 200:
+                m_init = re.search(r"var ytInitialData\s*=\s*(\{.*?\});\s*</script>", r_html.text, re.S)
+                if not m_init:
+                    m_init = re.search(r'ytInitialData"\s*\]\s*=\s*(\{.*?\});', r_html.text, re.S)
+                if m_init:
+                    init_data = json.loads(m_init.group(1))
+                    _extract_web_playlist_videos(init_data, tracks, 60)
+                    meta = init_data.get("metadata", {}).get("playlistMetadataRenderer", {})
+                    if meta.get("title"):
+                        title = meta["title"]
+        except Exception:
+            pass
+
     return {
         "albumId": album_id,
         "title": title,
@@ -1024,7 +1132,7 @@ async def _import_spotify_url(raw_url: str) -> Dict[str, Any]:
         if any(h in url for h in ("spotify.link", "spoti.fi")):
             r_redir = await client.get(url, headers={"User-Agent": "Mozilla/5.0"})
             url = str(r_redir.url)
-        m = re.search(r"open\.spotify\.com/(?:intl-[a-z]{2}/)?(playlist|album|track)/([A-Za-z0-9]+)", url)
+        m = re.search(r"open\.spotify\.com/(?:intl-[a-z]{2}/)?(?:user/[^/]+/)?(playlist|album|track)/([A-Za-z0-9]+)", url)
         if not m:
             raise HTTPException(status_code=400, detail="Unsupported Spotify link. Paste a public playlist, album, or track URL.")
         kind, sp_id = m.group(1), m.group(2)
@@ -1201,7 +1309,7 @@ async def _resolve_single_sp(video_id: str, title: str, artist: str) -> Optional
 async def health():
     return {
         "status": "ok",
-        "engine": "squadbeats-v6-direct-320k+recommendations+downloads",
+        "engine": "squadbeats-v8-strict-match+autoplay+playlist-fix",
         "http2": HTTP2_ENABLED,
         "cached_matches": len(SP_MATCH_CACHE),
     }
@@ -1260,19 +1368,40 @@ async def search(q: str = Query(..., min_length=1)):
     saavn_tracks = saavn_res if isinstance(saavn_res, list) else []
     yt_tracks = yt_res if isinstance(yt_res, list) else []
 
-    # Merge: studio 320kbps direct tracks first, followed by YouTube tracks (remixes, live, covers)
+    # Score JioSaavn results against query tokens so irrelevant Hindi/Punjabi collisions
+    # never crowd out English/exact query matches
+    q_tokens = _norm_tokens(q)
+    strong_saavn: List[Dict[str, Any]] = []
+    weak_saavn: List[Dict[str, Any]] = []
+    for t in saavn_tracks:
+        cand_tokens = _norm_tokens(f"{t.get('title', '')} {t.get('artist', '')}")
+        overlap = (len(q_tokens & cand_tokens) / max(1, len(q_tokens))) if q_tokens else 0.5
+        if overlap >= 0.5 and not _has_unexpected_version(q, t.get("title", "")):
+            strong_saavn.append(t)
+        elif overlap >= 0.25:
+            weak_saavn.append(t)
+
     merged: List[Dict[str, Any]] = []
     seen_keys = set()
-    for t in saavn_tracks:
+    for t in strong_saavn:
         k = f"{t.get('title', '').lower().strip()}|{t.get('artist', '').lower().split(',')[0].strip()}"
-        seen_keys.add(k)
-        merged.append(t)
+        if k not in seen_keys:
+            seen_keys.add(k)
+            merged.append(t)
     for t in yt_tracks:
         ct, ca = _clean_lyrics_query(t.get("title", ""), t.get("artist", ""))
         k = f"{ct.lower().strip()}|{ca.lower().strip()}"
         if k in seen_keys and len(merged) >= 6:
             continue
+        seen_keys.add(k)
         merged.append(t)
+    for t in weak_saavn:
+        if len(merged) >= 18:
+            break
+        k = f"{t.get('title', '').lower().strip()}|{t.get('artist', '').lower().split(',')[0].strip()}"
+        if k not in seen_keys:
+            seen_keys.add(k)
+            merged.append(t)
 
     tracks = merged[:18]
     if tracks:
@@ -1371,9 +1500,10 @@ async def import_playlist(payload: Dict[str, Any] = Body(...)):
 async def get_direct_audio(
     title: str = Query(..., min_length=1),
     artist: str = Query(""),
+    duration: Optional[int] = Query(None),
 ):
-    """Find a direct 320kbps JioSaavn studio stream for any track (bypasses all YouTube Error 150 blocks)."""
-    match = await _find_direct_saavn_match(title, artist)
+    """Find a direct 320kbps JioSaavn studio stream for any track (strict artist/version/language verified)."""
+    match = await _find_direct_saavn_match(title, artist, duration)
     if not match or not match.get("directUrl"):
         raise HTTPException(status_code=404, detail="No direct studio stream found")
     return {
@@ -1391,10 +1521,11 @@ async def resolve_id(
     videoId: str = Query(...),
     title: str = Query(""),
     artist: str = Query(""),
+    duration: Optional[int] = Query(None),
 ):
-    # 1. For Spotify tracks, try direct 320kbps studio stream first (instant & never embed-blocked)
+    # 1. For Spotify tracks, try direct 320kbps studio stream first (strict match)
     if videoId.startswith("sp_") and title:
-        direct = await _find_direct_saavn_match(title, artist)
+        direct = await _find_direct_saavn_match(title, artist, duration)
         if direct and direct.get("directUrl"):
             return {"videoId": direct["videoId"], "directUrl": direct["directUrl"], "fallbackUrl": direct.get("fallbackUrl", ""), "source": "saavn"}
 
@@ -1675,6 +1806,147 @@ async def get_recommended_artists(payload: Dict[str, Any] = Body(default={})):
     )
     valid_artists = [a for a in artists if isinstance(a, dict)]
     return {"artists": valid_artists}
+
+
+
+def _extract_playlist_panel_videos(node: Any, out: List[Dict[str, Any]], limit: int = 16):
+    if node is None or len(out) >= limit:
+        return
+    if isinstance(node, dict):
+        if "playlistPanelVideoRenderer" in node:
+            vr = node["playlistPanelVideoRenderer"]
+            vid = vr.get("videoId")
+            if vid:
+                t_runs = vr.get("title", {}).get("runs", [])
+                title = vr.get("title", {}).get("simpleText") or (t_runs[0].get("text", "Track") if t_runs else "Track")
+                a_runs = vr.get("shortBylineText", {}).get("runs", []) or vr.get("longBylineText", {}).get("runs", [])
+                artist = (a_runs[0].get("text", "Artist") if a_runs else "Artist").replace(" - Topic", "")
+                dur_str = vr.get("lengthText", {}).get("simpleText", "--:--")
+                out.append({
+                    "videoId": vid,
+                    "title": title,
+                    "artist": artist,
+                    "duration": dur_str,
+                    "durationSec": _parse_dur_sec(dur_str),
+                    "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+                    "isLetterboxed": True,
+                })
+            return
+        for val in node.values():
+            if len(out) >= limit:
+                break
+            _extract_playlist_panel_videos(val, out, limit)
+    elif isinstance(node, list):
+        for item in node:
+            if len(out) >= limit:
+                break
+            _extract_playlist_panel_videos(item, out, limit)
+
+
+async def _fetch_yt_radio(video_id: str, limit: int = 12) -> List[Dict[str, Any]]:
+    if not video_id or len(video_id) != 11 or video_id.startswith(("sp_", "js_", "local_")):
+        return []
+    client = _get_client()
+    payload = {
+        "videoId": video_id,
+        "playlistId": f"RD{video_id}",
+        "context": {
+            "client": {
+                "clientName": "WEB",
+                "clientVersion": "2.20261201.00.00",
+                "hl": "en",
+                "gl": "US",
+            }
+        },
+    }
+    try:
+        resp = await client.post(
+            "https://www.youtube.com/youtubei/v1/next?prettyPrint=false",
+            json=payload,
+            headers={"User-Agent": "Mozilla/5.0", "Content-Type": "application/json"},
+            timeout=7.0,
+        )
+        if resp.status_code != 200:
+            return []
+        out: List[Dict[str, Any]] = []
+        _extract_playlist_panel_videos(resp.json(), out, limit)
+        return _prioritize_embeddable([t for t in out if t.get("videoId") != video_id])
+    except Exception:
+        return []
+
+
+@app.post("/api/autoplay")
+async def get_autoplay(payload: Dict[str, Any] = Body(default={})):
+    """Smart Autoplay Radio: fetches related tracks matching the current song's artist, vibe, and language."""
+    video_id = str(payload.get("videoId") or "").strip()
+    title = str(payload.get("title") or "").strip()
+    artist = str(payload.get("artist") or "").strip()
+    language = str(payload.get("language") or "").strip().lower()
+    exclude_ids = {str(x) for x in (payload.get("excludeIds") or []) if x}
+    exclude_titles = {
+        re.sub(r"[^a-z0-9]", "", str(x).lower())[:26]
+        for x in (payload.get("excludeTitles") or [])
+        if x
+    }
+    if video_id:
+        exclude_ids.add(video_id)
+    if title:
+        exclude_titles.add(re.sub(r"[^a-z0-9]", "", title.lower())[:26])
+
+    clean_t, clean_a = _clean_lyrics_query(title, artist)
+    primary_artist = clean_a.split(",")[0].strip() if clean_a else ""
+
+    tasks = []
+    if video_id and len(video_id) == 11:
+        tasks.append(_fetch_yt_radio(video_id, 12))
+    if primary_artist:
+        tasks.append(_search_saavn(primary_artist, 8))
+        tasks.append(_search_innertube(f"{primary_artist} similar songs mix", 8))
+    elif clean_t:
+        tasks.append(_search_saavn(clean_t, 8))
+
+    if not tasks:
+        tasks.append(_search_saavn(random.choice(_DEFAULT_SEED_QUERIES), 8))
+
+    batches = await asyncio.gather(*tasks, return_exceptions=True)
+    candidates: List[Dict[str, Any]] = []
+    for b in batches:
+        if isinstance(b, list):
+            candidates.extend(b)
+
+    # Filter strictly: no repeats, no unexpected remixes/covers, respect language if known, max 2 per artist
+    out: List[Dict[str, Any]] = []
+    seen_ids = set(exclude_ids)
+    seen_titles = set(exclude_titles)
+    artist_counts: Dict[str, int] = {}
+
+    for t in candidates:
+        vid = str(t.get("videoId") or "")
+        if not vid or vid in seen_ids:
+            continue
+        t_title = str(t.get("title") or "")
+        if _has_unexpected_version(title, t_title):
+            continue
+        t_lang = str(t.get("language") or "").lower()
+        # Keep language consistent (e.g. English song -> don't mix random Hindi/Punjabi tracks)
+        if language == "english" and t_lang in _INDIC_LANGS:
+            continue
+        if language in _INDIC_LANGS and t_lang and t_lang == "english":
+            continue
+        tk = re.sub(r"[^a-z0-9]", "", t_title.lower())[:26]
+        if not tk or tk in seen_titles:
+            continue
+        pa = (t.get("artist") or "unknown").split(",")[0].strip().lower()
+        if artist_counts.get(pa, 0) >= 2:
+            continue
+        seen_ids.add(vid)
+        seen_titles.add(tk)
+        artist_counts[pa] = artist_counts.get(pa, 0) + 1
+        out.append(t)
+        if len(out) >= 10:
+            break
+
+    return {"tracks": out}
 
 
 if WEB_DIR.exists():

@@ -71,7 +71,7 @@
           <div>
             <div class="sub-head">
               <span>Up Next</span>
-              <button id="expandQueueBtn" class="link-btn">See all</button>
+              <div style="display:flex; gap:8px; align-items:center;"><button id="autoplayToggleBtn" class="link-btn" title="Toggle Smart Autoplay">∞ Autoplay: ON</button><button id="expandQueueBtn" class="link-btn">See all</button></div>
             </div>
             <div id="upNextCards"></div>
           </div>
@@ -263,6 +263,7 @@
         <input id="sbSearchInput" type="text" placeholder="Search songs, artists..." autocomplete="off" />
       </form>
       <div style="display:flex; gap:8px;">
+        <button class="sb-pill-btn" id="sbAutoplayBtn" title="Toggle Smart Autoplay">∞ ON</button>
         <button class="sb-pill-btn" id="sbLyricsBtn" title="Lyrics">♪</button>
         <button class="sb-pill-btn" id="sbDownloadBtn" title="Download 320kbps">⬇</button>
       </div>
@@ -369,7 +370,7 @@
         <div class="ed-mosaic-block">
           <div class="ed-mosaic-head">
             <span>Up Next &amp; Mix</span>
-            <button id="edRefreshMixBtn" class="ed-link-btn">↻ Refresh</button>
+            <div style="display:flex; gap:10px; align-items:center;"><button id="edAutoplayBtn" class="ed-link-btn" title="Toggle Smart Autoplay">∞ Auto: ON</button><button id="edRefreshMixBtn" class="ed-link-btn">↻ Refresh</button></div>
           </div>
           <div id="edMosaicRow" class="ed-mosaic-row"></div>
         </div>

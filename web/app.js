@@ -8,6 +8,7 @@ const state = {
   expandedWindow: localStorage.getItem("sb_expanded") === "1",
   expandedGrid: false,
   expandedQueue: false,
+  autoplay: localStorage.getItem("sb_autoplay") !== "0",
   liked: JSON.parse(localStorage.getItem("sb_liked") || "[]"),
   followed: JSON.parse(localStorage.getItem("sb_followed") || "[]"),
   history: JSON.parse(localStorage.getItem("sb_history") || "[]"),
@@ -26,6 +27,7 @@ const state = {
 function saveState() {
   localStorage.setItem("sb_web_mode", state.mode);
   localStorage.setItem("sb_expanded", state.expandedWindow ? "1" : "0");
+  localStorage.setItem("sb_autoplay", state.autoplay ? "1" : "0");
   localStorage.setItem("sb_liked", JSON.stringify(state.liked));
   localStorage.setItem("sb_followed", JSON.stringify(state.followed));
   localStorage.setItem("sb_history", JSON.stringify(state.history.slice(0, 40)));
@@ -586,7 +588,7 @@ function createDeckPlayer(key, domId) {
           syncAllUI();
         } else if (s === YT.PlayerState.ENDED) {
           isPlayingState = false;
-          playNext();
+          onTrackFinished();
         }
       },
       onError: () => {
@@ -731,6 +733,7 @@ async function handleYtEmbedError() {
         title: cleanTitle(cur.title, cur.artist),
         artist: cur.artist || ""
       });
+      if (cur.durationSec) params.set("duration", String(cur.durationSec));
       const r = await fetch(`${API}/api/direct-audio?${params.toString()}`);
       if (token !== playSessionToken) return;
       if (r.ok) {
@@ -923,6 +926,7 @@ async function playIndex(idx) {
         title: cleanTitle(track.title, track.artist),
         artist: track.artist || ""
       });
+      if (track.durationSec) params.set("duration", String(track.durationSec));
       const r = await fetch(`${API}/api/direct-audio?${params.toString()}`);
       if (token !== playSessionToken) return;
       if (r.ok) {
@@ -949,6 +953,7 @@ async function playIndex(idx) {
         title: cleanTitle(track.title, track.artist),
         artist: track.artist || ""
       });
+      if (track.durationSec) params.set("duration", String(track.durationSec));
       const r = await fetch(`${API}/api/resolve-id?${params.toString()}`);
       if (token !== playSessionToken) return;
       if (!r.ok) throw new Error("Match failed");
@@ -1021,7 +1026,7 @@ function playPrev() {
 
 audio.addEventListener("play", () => { if (activeEngine === "local") { isPlayingState = true; syncAllUI(); } });
 audio.addEventListener("pause", () => { if (activeEngine === "local") { isPlayingState = false; syncAllUI(); } });
-audio.addEventListener("ended", () => { if (activeEngine === "local") playNext(); });
+audio.addEventListener("ended", () => { if (activeEngine === "local") onTrackFinished(); });
 audio.addEventListener("error", () => {
   if (activeEngine !== "local") return;
   const cur = state.queue[state.currentIndex];
@@ -1098,6 +1103,8 @@ window.addEventListener("keydown", (e) => {
 async function openAlbum(album) {
   const detailSec = document.getElementById("albumDetailSection");
   detailSec.style.display = "block";
+  const rightCol = document.querySelector(".spatial-col-right");
+  if (rightCol) rightCol.scrollTo({ top: 0, behavior: "smooth" });
   detailSec.innerHTML = `<div style="padding:20px; text-align:center; color:var(--text-sub);">Loading "${escapeHtml(album.title)}"...</div>`;
   try {
     const r = await fetch(`${API}/api/album/${encodeURIComponent(album.albumId)}`);
@@ -2190,3 +2197,198 @@ function enforceMobilePolicy() {
 
 enforceMobilePolicy();
 window.addEventListener("resize", enforceMobilePolicy);
+
+
+// ==================================================================
+// V8 FIXES: SMART AUTOPLAY, NO-LOOP GUARD & PLAYLIST TRACKLIST VIEW
+// ==================================================================
+let lastEndedToken = -1;
+let autoplayInFlight = false;
+let edActivePlaylist = null;
+
+function syncAutoplayButtons() {
+  const on = Boolean(state.autoplay);
+  const b1 = document.getElementById("autoplayToggleBtn");
+  if (b1) b1.textContent = on ? "∞ Autoplay: ON" : "∞ Autoplay: OFF";
+  const b2 = document.getElementById("sbAutoplayBtn");
+  if (b2) b2.textContent = on ? "∞ ON" : "∞ OFF";
+  const b3 = document.getElementById("edAutoplayBtn");
+  if (b3) b3.textContent = on ? "∞ Auto: ON" : "∞ Auto: OFF";
+}
+
+function toggleAutoplay() {
+  state.autoplay = !state.autoplay;
+  saveState();
+  syncAutoplayButtons();
+  showToast(state.autoplay ? "Smart Autoplay ON" : "Autoplay OFF");
+  if (state.autoplay && state.queue.length && state.currentIndex >= state.queue.length - 2) {
+    ensureAutoplayQueue();
+  }
+}
+
+["autoplayToggleBtn", "sbAutoplayBtn", "edAutoplayBtn"].forEach((id) => {
+  const el = document.getElementById(id);
+  if (el) el.onclick = toggleAutoplay;
+});
+
+async function ensureAutoplayQueue() {
+  if (!state.autoplay || autoplayInFlight || !state.queue.length) return [];
+  const cur = state.queue[state.currentIndex] || state.queue[state.queue.length - 1];
+  if (!cur) return [];
+  autoplayInFlight = true;
+  try {
+    const excludeIds = Array.from(new Set([
+      ...state.queue.map(t => t.videoId),
+      ...state.history.slice(0, 25).map(t => t.videoId)
+    ]));
+    const excludeTitles = Array.from(new Set([
+      ...state.queue.map(t => cleanTitle(t.title, t.artist)),
+      ...state.history.slice(0, 25).map(t => cleanTitle(t.title, t.artist))
+    ]));
+    const r = await fetch(`${API}/api/autoplay`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        videoId: cur.resolvedId || cur.videoId || "",
+        title: cleanTitle(cur.title, cur.artist),
+        artist: cur.artist || "",
+        language: cur.language || "",
+        excludeIds,
+        excludeTitles
+      })
+    });
+    if (!r.ok) return [];
+    const data = await r.json();
+    const fresh = (data.tracks || []).filter(t => !state.queue.some(q => q.videoId === t.videoId));
+    if (fresh.length) {
+      state.queue = state.queue.concat(fresh);
+      syncAllUI();
+    }
+    return fresh;
+  } catch (_) {
+    return [];
+  } finally {
+    autoplayInFlight = false;
+  }
+}
+
+function onTrackFinished() {
+  // Prevent double-ended events from skipping 2 tracks or looping
+  if (lastEndedToken === playSessionToken) return;
+  lastEndedToken = playSessionToken;
+  playNext(true);
+}
+
+// Replace playNext so it NEVER loops a 1-song queue or wraps endlessly when Autoplay is ON
+playNext = async function (fromEnded = false) {
+  if (!state.queue.length) return;
+  const nextIdx = state.currentIndex + 1;
+  if (nextIdx < state.queue.length) {
+    playIndex(nextIdx);
+    // Proactively top up queue when 1 song away from the end
+    if (state.autoplay && nextIdx >= state.queue.length - 2) {
+      ensureAutoplayQueue();
+    }
+    return;
+  }
+
+  // Reached end of queue: fetch Smart Autoplay tracks instead of looping!
+  if (state.autoplay) {
+    setStatusNotice("Finding similar songs for Autoplay...");
+    const added = await ensureAutoplayQueue();
+    if (added.length && state.currentIndex + 1 < state.queue.length) {
+      playIndex(state.currentIndex + 1);
+      return;
+    }
+  }
+
+  // If Autoplay is OFF (or offline): stop cleanly on single-track queue instead of looping forever
+  if (state.queue.length <= 1) {
+    isPlayingState = false;
+    syncAllUI();
+    if (!fromEnded) showToast("End of queue");
+    return;
+  }
+  playIndex(0);
+};
+
+// Proactively prefetch autoplay whenever playing near the end of any queue
+const _v7PlayIndex = playIndex;
+playIndex = async function (idx) {
+  await _v7PlayIndex(idx);
+  if (state.autoplay && state.queue.length > 0 && idx >= state.queue.length - 2) {
+    setTimeout(() => { ensureAutoplayQueue(); }, 900);
+  }
+};
+
+// Upgrade Editorial Directory Import tab so clicking a playlist opens its full tracklist
+// instead of blindly jumping to song #1
+const _v7RenderEdDir = renderEditorialDirectory;
+renderEditorialDirectory = function () {
+  if (edDirTab === "import" && edActivePlaylist) {
+    const box = document.getElementById("edDirContent");
+    const impBox = document.getElementById("edImportBox");
+    if (impBox) impBox.style.display = "none";
+    if (!box) return;
+    const pl = edActivePlaylist;
+    const tracks = pl.tracks || [];
+    box.innerHTML = `
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:4px 2px 10px;">
+        <button id="edPlBackBtn" class="ed-dir-tab">← All Playlists</button>
+        <button id="edPlPlayAllBtn" class="ed-dir-tab active">▶ Play All (${tracks.length})</button>
+      </div>
+      <div style="font-family:var(--font-display); font-size:1.15rem; font-weight:800; padding:0 4px 8px;">${escapeHtml(pl.name)}</div>
+    `;
+    document.getElementById("edPlBackBtn").onclick = () => {
+      edActivePlaylist = null;
+      renderEditorialDirectory();
+    };
+    document.getElementById("edPlPlayAllBtn").onclick = () => {
+      if (tracks.length) {
+        playQueue(tracks, 0);
+        setEditorialSubView("hero");
+      }
+    };
+    tracks.forEach((t, i) => {
+      const row = document.createElement("div");
+      row.className = "ed-dir-row";
+      row.innerHTML = `
+        <div class="ed-dir-row-thumb"><img class="${t.isLetterboxed !== false ? 'crop-yt' : ''}" src="${t.thumbnail || '/assets/logo.png'}" alt="" /></div>
+        <div style="flex:1; min-width:0;">
+          <div class="ed-dir-row-title">${i + 1}. ${escapeHtml(cleanTitle(t.title, t.artist))}</div>
+          <div class="ed-dir-row-sub">${escapeHtml(t.artist)} • ${escapeHtml(t.duration || "--:--")}</div>
+        </div>
+        <button class="ed-dir-dl" title="Download 320kbps">⬇</button>
+      `;
+      row.querySelector(".ed-dir-dl").onclick = (ev) => {
+        ev.stopPropagation();
+        downloadTrack(t);
+      };
+      row.onclick = () => {
+        playQueue(tracks, i);
+        setEditorialSubView("hero");
+      };
+      box.appendChild(row);
+    });
+    return;
+  }
+
+  _v7RenderEdDir();
+
+  // Re-wire import playlist cards in Editorial Directory to open tracklist
+  if (edDirTab === "import" && state.importedPlaylists.length) {
+    const box = document.getElementById("edDirContent");
+    if (!box) return;
+    const rows = box.querySelectorAll(".ed-dir-row");
+    rows.forEach((row, idx) => {
+      const pl = state.importedPlaylists[idx];
+      if (!pl) return;
+      row.onclick = () => {
+        edActivePlaylist = pl;
+        renderEditorialDirectory();
+      };
+    });
+  }
+};
+
+syncAutoplayButtons();
