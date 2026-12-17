@@ -1,7 +1,9 @@
 import asyncio
+import base64
 import html as html_lib
 import json
 import os
+import random
 import re
 import sys
 import time
@@ -13,7 +15,7 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 if sys.platform == "win32":
@@ -174,10 +176,129 @@ def _parse_dur_sec(dur_str: str) -> int:
 EMBED_CACHE: Dict[str, Tuple[bool, float]] = {}
 
 SAAVN_CACHE: Dict[str, Tuple[List[Dict[str, Any]], float]] = {}
-SAAVN_APIS = (
+SAAVN_FALLBACK_APIS = (
     "https://saavn.sumit.co/api/search/songs",
     "https://saavn.dev/api/search/songs",
 )
+
+# ------------------------------------------------------------------
+# PURE-PYTHON DES-ECB DECRYPTOR (ZERO EXTERNAL CRYPTO DEPENDENCIES)
+# Decrypts JioSaavn encrypted_media_url directly on your local PC IP
+# ------------------------------------------------------------------
+_DES_IP = (
+    58,50,42,34,26,18,10,2, 60,52,44,36,28,20,12,4,
+    62,54,46,38,30,22,14,6, 64,56,48,40,32,24,16,8,
+    57,49,41,33,25,17,9,1,  59,51,43,35,27,19,11,3,
+    61,53,45,37,29,21,13,5, 63,55,47,39,31,23,15,7,
+)
+_DES_FP = (
+    40,8,48,16,56,24,64,32, 39,7,47,15,55,23,63,31,
+    38,6,46,14,54,22,62,30, 37,5,45,13,53,21,61,29,
+    36,4,44,12,52,20,60,28, 35,3,43,11,51,19,59,27,
+    34,2,42,10,50,18,58,26, 33,1,41,9,49,17,57,25,
+)
+_DES_E = (
+    32,1,2,3,4,5,     4,5,6,7,8,9,     8,9,10,11,12,13,   12,13,14,15,16,17,
+    16,17,18,19,20,21, 20,21,22,23,24,25, 24,25,26,27,28,29, 28,29,30,31,32,1,
+)
+_DES_P = (
+    16,7,20,21, 29,12,28,17, 1,15,23,26, 5,18,31,10,
+    2,8,24,14,  32,27,3,9,   19,13,30,6, 22,11,4,25,
+)
+_DES_PC1 = (
+    57,49,41,33,25,17,9,  1,58,50,42,34,26,18,
+    10,2,59,51,43,35,27,  19,11,3,60,52,44,36,
+    63,55,47,39,31,23,15, 7,62,54,46,38,30,22,
+    14,6,61,53,45,37,29,  21,13,5,28,20,12,4,
+)
+_DES_PC2 = (
+    14,17,11,24,1,5,  3,28,15,6,21,10,
+    23,19,12,4,26,8,  16,7,27,20,13,2,
+    41,52,31,37,47,55, 30,40,51,45,33,48,
+    44,49,39,56,34,53, 46,42,50,36,29,32,
+)
+_DES_SHIFTS = (1,1,2,2,2,2,2,2,1,2,2,2,2,2,2,1)
+_DES_SBOX = (
+    ((14,4,13,1,2,15,11,8,3,10,6,12,5,9,0,7),(0,15,7,4,14,2,13,1,10,6,12,11,9,5,3,8),(4,1,14,8,13,6,2,11,15,12,9,7,3,10,5,0),(15,12,8,2,4,9,1,7,5,11,3,14,10,0,6,13)),
+    ((15,1,8,14,6,11,3,4,9,7,2,13,12,0,5,10),(3,13,4,7,15,2,8,14,12,0,1,10,6,9,11,5),(0,14,7,11,10,4,13,1,5,8,12,6,9,3,2,15),(13,8,10,1,3,15,4,2,11,6,7,12,0,5,14,9)),
+    ((10,0,9,14,6,3,15,5,1,13,12,7,11,4,2,8),(13,7,0,9,3,4,6,10,2,8,5,14,12,11,15,1),(13,6,4,9,8,15,3,0,11,1,2,12,5,10,14,7),(1,10,13,0,6,9,8,7,4,15,14,3,11,5,2,12)),
+    ((7,13,14,3,0,6,9,10,1,2,8,5,11,12,4,15),(13,8,11,5,6,15,0,3,4,7,2,12,1,10,14,9),(10,6,9,0,12,11,7,13,15,1,3,14,5,2,8,4),(3,15,0,6,10,1,13,8,9,4,5,11,12,7,2,14)),
+    ((2,12,4,1,7,10,11,6,8,5,3,15,13,0,14,9),(14,11,2,12,4,7,13,1,5,0,15,10,3,9,8,6),(4,2,1,11,10,13,7,8,15,9,12,5,6,3,0,14),(11,8,12,7,1,14,2,13,6,15,0,9,10,4,5,3)),
+    ((12,1,10,15,9,2,6,8,0,13,3,4,14,7,5,11),(10,15,4,2,7,12,9,5,6,1,13,14,0,11,3,8),(9,14,15,5,2,8,12,3,7,0,4,10,1,13,11,6),(4,3,2,12,9,5,15,10,11,14,1,7,6,0,8,13)),
+    ((4,11,2,14,15,0,8,13,3,12,9,7,5,10,6,1),(13,0,11,7,4,9,1,10,14,3,5,12,2,15,8,6),(1,4,11,13,12,3,7,14,10,15,6,8,0,5,9,2),(6,11,13,8,1,4,10,7,9,5,0,15,14,2,3,12)),
+    ((13,2,8,4,6,15,11,1,10,9,3,14,5,0,12,7),(1,15,13,8,10,3,7,4,12,5,6,11,0,14,9,2),(7,11,4,1,9,12,14,2,0,6,10,13,15,3,5,8),(2,1,14,7,4,10,8,13,15,12,9,0,3,5,6,11)),
+)
+
+
+def _des_permute(block: int, table: Tuple[int, ...], in_bits: int) -> int:
+    out = 0
+    for pos in table:
+        out = (out << 1) | ((block >> (in_bits - pos)) & 1)
+    return out
+
+
+def _des_build_decrypt_subkeys(key_bytes: bytes) -> List[int]:
+    k56 = _des_permute(int.from_bytes(key_bytes, "big"), _DES_PC1, 64)
+    c = (k56 >> 28) & 0xFFFFFFF
+    d = k56 & 0xFFFFFFF
+    sk = []
+    for s in _DES_SHIFTS:
+        c = ((c << s) | (c >> (28 - s))) & 0xFFFFFFF
+        d = ((d << s) | (d >> (28 - s))) & 0xFFFFFFF
+        sk.append(_des_permute((c << 28) | d, _DES_PC2, 56))
+    sk.reverse()
+    return sk
+
+
+_SAAVN_DES_SUBKEYS = _des_build_decrypt_subkeys(b"38346591")
+
+
+def _decrypt_saavn_media_url(enc_url: str, has_320: bool = True) -> Tuple[str, str]:
+    """Decrypt JioSaavn encrypted_media_url -> (best_url, fallback_url)."""
+    if not enc_url:
+        return "", ""
+    try:
+        raw = base64.b64decode(enc_url.strip())
+        if len(raw) == 0 or len(raw) % 8 != 0:
+            return "", ""
+        out = bytearray()
+        for off in range(0, len(raw), 8):
+            b = _des_permute(int.from_bytes(raw[off:off + 8], "big"), _DES_IP, 64)
+            L = (b >> 32) & 0xFFFFFFFF
+            R = b & 0xFFFFFFFF
+            for sk in _SAAVN_DES_SUBKEYS:
+                e = _des_permute(R, _DES_E, 32) ^ sk
+                s_out = 0
+                for i in range(8):
+                    chunk = (e >> (42 - i * 6)) & 0x3F
+                    row = ((chunk & 0x20) >> 4) | (chunk & 1)
+                    col = (chunk >> 1) & 0xF
+                    s_out = (s_out << 4) | _DES_SBOX[i][row][col]
+                L, R = R, L ^ _des_permute(s_out, _DES_P, 32)
+            out.extend(_des_permute((R << 32) | L, _DES_FP, 64).to_bytes(8, "big"))
+
+        # Remove PKCS5 padding
+        pad = out[-1]
+        if 1 <= pad <= 8 and all(x == pad for x in out[-pad:]):
+            out = out[:-pad]
+        url = out.decode("utf-8", errors="ignore").strip()
+        if not url.startswith("http"):
+            return "", ""
+        url = url.replace("http://", "https://")
+        base_fallback = url
+        # Upgrade quality suffix to 320kbps or 160kbps
+        if has_320 and "_96.mp4" in url:
+            best = url.replace("_96.mp4", "_320.mp4")
+            fallback = url.replace("_96.mp4", "_160.mp4")
+        elif "_96.mp4" in url:
+            best = url.replace("_96.mp4", "_160.mp4")
+            fallback = base_fallback
+        else:
+            best = url
+            fallback = base_fallback
+        return best, fallback
+    except Exception:
+        return "", ""
 
 
 def _norm_tokens(text: str) -> set:
@@ -185,18 +306,24 @@ def _norm_tokens(text: str) -> set:
     return {w for w in cleaned.split() if len(w) > 1 and w not in ("the", "feat", "ft", "official", "audio", "video", "lyrics", "song")}
 
 
-def _pick_best_saavn_url(dl_list: Any) -> str:
+def _pick_best_saavn_url(dl_list: Any) -> Tuple[str, str]:
     if not isinstance(dl_list, list) or not dl_list:
-        return ""
+        return "", ""
+    urls = []
     for pref in ("320kbps", "160kbps", "96kbps"):
         for item in dl_list:
             if isinstance(item, dict) and item.get("quality") == pref and item.get("url"):
-                return str(item["url"])
-    last = dl_list[-1]
-    return str(last.get("url") or "") if isinstance(last, dict) else ""
+                urls.append(str(item["url"]))
+    if not urls and isinstance(dl_list[-1], dict) and dl_list[-1].get("url"):
+        urls.append(str(dl_list[-1]["url"]))
+    if not urls:
+        return "", ""
+    return urls[0], (urls[1] if len(urls) > 1 else urls[0])
 
 
 def _pick_best_saavn_img(img_list: Any) -> str:
+    if isinstance(img_list, str) and img_list.startswith("http"):
+        return img_list.replace("150x150", "500x500").replace("50x50", "500x500")
     if not isinstance(img_list, list) or not img_list:
         return "/assets/logo.png"
     for pref in ("500x500", "150x150"):
@@ -208,14 +335,89 @@ def _pick_best_saavn_img(img_list: Any) -> str:
 
 
 def _extract_saavn_artist(item: Dict[str, Any]) -> str:
-    artists = item.get("artists")
-    if isinstance(artists, dict):
-        prim = artists.get("primary") or artists.get("all") or []
+    more = item.get("more_info") if isinstance(item.get("more_info"), dict) else {}
+    amap = more.get("artistMap") if isinstance(more.get("artistMap"), dict) else {}
+    prim = amap.get("primary_artists") or amap.get("artists") or []
+    if isinstance(prim, list) and prim:
         names = [html_lib.unescape(str(a.get("name") or "")).strip() for a in prim if isinstance(a, dict) and a.get("name")]
         if names:
             return ", ".join(dict.fromkeys(names))
-    raw = item.get("primaryArtists") or item.get("subtitle") or "Unknown Artist"
+
+    artists = item.get("artists")
+    if isinstance(artists, dict):
+        p2 = artists.get("primary") or artists.get("all") or []
+        names = [html_lib.unescape(str(a.get("name") or "")).strip() for a in p2 if isinstance(a, dict) and a.get("name")]
+        if names:
+            return ", ".join(dict.fromkeys(names))
+
+    raw = item.get("primaryArtists") or item.get("subtitle") or more.get("music") or "Unknown Artist"
     return html_lib.unescape(str(raw)).strip()
+
+
+async def _search_saavn_direct(query: str, limit: int = 10) -> List[Dict[str, Any]]:
+    """Call https://www.jiosaavn.com/api.php directly from the user's own IP and decrypt
+    encrypted_media_url locally (bypasses third-party wrapper WAFs and YouTube Error 150)."""
+    client = _get_client()
+    tracks: List[Dict[str, Any]] = []
+    try:
+        r = await client.get(
+            "https://www.jiosaavn.com/api.php",
+            params={
+                "__call": "search.getResults",
+                "q": query.strip(),
+                "n": limit,
+                "p": 1,
+                "_format": "json",
+                "_marker": "0",
+                "ctx": "web6dot0",
+                "api_version": "4",
+            },
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                "Accept": "application/json, text/plain, */*",
+                "Referer": "https://www.jiosaavn.com/",
+            },
+            timeout=6.0,
+        )
+        if r.status_code != 200:
+            return []
+        payload = r.json()
+        results = payload.get("results") or []
+        for item in results:
+            if not isinstance(item, dict):
+                continue
+            more = item.get("more_info") if isinstance(item.get("more_info"), dict) else {}
+            enc = more.get("encrypted_media_url") or item.get("encrypted_media_url") or ""
+            has_320 = str(more.get("320kbps", item.get("320kbps", "true"))).lower() == "true"
+            direct_url, fallback_url = _decrypt_saavn_media_url(str(enc), has_320)
+            if not direct_url:
+                continue
+            sid = str(item.get("id") or "")
+            if not sid:
+                continue
+            name = html_lib.unescape(str(item.get("title") or item.get("song") or "Untitled")).strip()
+            artist = _extract_saavn_artist(item)
+            try:
+                dur_sec = max(1, int(float(more.get("duration") or item.get("duration") or 180)))
+            except Exception:
+                dur_sec = 180
+            dur_str = f"{dur_sec // 60}:{dur_sec % 60:02d}"
+            thumb = _pick_best_saavn_img(item.get("image"))
+            tracks.append({
+                "videoId": f"js_{sid}",
+                "title": name,
+                "artist": artist,
+                "duration": dur_str,
+                "durationSec": dur_sec,
+                "thumbnail": thumb,
+                "isLetterboxed": False,
+                "directUrl": direct_url,
+                "fallbackUrl": fallback_url,
+                "source": "saavn",
+            })
+    except Exception:
+        return []
+    return tracks
 
 
 async def _search_saavn(query: str, limit: int = 10) -> List[Dict[str, Any]]:
@@ -225,51 +427,56 @@ async def _search_saavn(query: str, limit: int = 10) -> List[Dict[str, Any]]:
     if cached and (now - cached[1]) < SEARCH_TTL:
         return cached[0]
 
-    client = _get_client()
-    tracks: List[Dict[str, Any]] = []
-    for base in SAAVN_APIS:
-        try:
-            r = await client.get(
-                base,
-                params={"query": query.strip(), "page": 0, "limit": limit},
-                headers={"User-Agent": "Mozilla/5.0"},
-                timeout=5.5,
-            )
-            if r.status_code != 200:
+    # 1. Primary: Direct jiosaavn.com/api.php + local DES-ECB decryption (no third-party wrapper!)
+    tracks = await _search_saavn_direct(query, limit)
+
+    # 2. Secondary fallback: public wrapper APIs if direct call returned empty
+    if not tracks:
+        client = _get_client()
+        for base in SAAVN_FALLBACK_APIS:
+            try:
+                r = await client.get(
+                    base,
+                    params={"query": query.strip(), "page": 0, "limit": limit},
+                    headers={"User-Agent": "Mozilla/5.0"},
+                    timeout=5.0,
+                )
+                if r.status_code != 200:
+                    continue
+                payload = r.json()
+                results = (payload.get("data") or {}).get("results") or []
+                for item in results:
+                    if not isinstance(item, dict):
+                        continue
+                    direct_url, fallback_url = _pick_best_saavn_url(item.get("downloadUrl"))
+                    if not direct_url:
+                        continue
+                    sid = str(item.get("id") or "")
+                    if not sid:
+                        continue
+                    name = html_lib.unescape(str(item.get("name") or item.get("title") or "Untitled")).strip()
+                    artist = _extract_saavn_artist(item)
+                    try:
+                        dur_sec = max(1, int(float(item.get("duration") or 180)))
+                    except Exception:
+                        dur_sec = 180
+                    dur_str = f"{dur_sec // 60}:{dur_sec % 60:02d}"
+                    tracks.append({
+                        "videoId": f"js_{sid}",
+                        "title": name,
+                        "artist": artist,
+                        "duration": dur_str,
+                        "durationSec": dur_sec,
+                        "thumbnail": _pick_best_saavn_img(item.get("image")),
+                        "isLetterboxed": False,
+                        "directUrl": direct_url,
+                        "fallbackUrl": fallback_url,
+                        "source": "saavn",
+                    })
+                if tracks:
+                    break
+            except Exception:
                 continue
-            payload = r.json()
-            results = (payload.get("data") or {}).get("results") or []
-            for item in results:
-                if not isinstance(item, dict):
-                    continue
-                direct_url = _pick_best_saavn_url(item.get("downloadUrl"))
-                if not direct_url:
-                    continue
-                sid = str(item.get("id") or "")
-                if not sid:
-                    continue
-                name = html_lib.unescape(str(item.get("name") or item.get("title") or "Untitled")).strip()
-                artist = _extract_saavn_artist(item)
-                try:
-                    dur_sec = max(1, int(float(item.get("duration") or 180)))
-                except Exception:
-                    dur_sec = 180
-                dur_str = f"{dur_sec // 60}:{dur_sec % 60:02d}"
-                tracks.append({
-                    "videoId": f"js_{sid}",
-                    "title": name,
-                    "artist": artist,
-                    "duration": dur_str,
-                    "durationSec": dur_sec,
-                    "thumbnail": _pick_best_saavn_img(item.get("image")),
-                    "isLetterboxed": False,
-                    "directUrl": direct_url,
-                    "source": "saavn",
-                })
-            if tracks:
-                break
-        except Exception:
-            continue
 
     if tracks:
         SAAVN_CACHE[key] = (tracks, now)
@@ -281,9 +488,9 @@ async def _find_direct_saavn_match(title: str, artist: str) -> Optional[Dict[str
     q = f"{clean_t} {clean_a}".strip()
     if not q:
         return None
-    results = await _search_saavn(q, limit=6)
+    results = await _search_saavn(q, limit=8)
     if not results and clean_t:
-        results = await _search_saavn(clean_t, limit=6)
+        results = await _search_saavn(clean_t, limit=8)
     if not results:
         return None
 
@@ -296,17 +503,15 @@ async def _find_direct_saavn_match(title: str, artist: str) -> Optional[Dict[str
         cand_t = _norm_tokens(item.get("title", ""))
         cand_a = _norm_tokens(item.get("artist", ""))
         t_overlap = len(target_t & cand_t) / max(1, len(target_t)) if target_t else 0.0
-        a_overlap = len(target_a & cand_a) / max(1, len(target_a)) if target_a else 0.3
+        a_overlap = len(target_a & cand_a) / max(1, len(target_a)) if target_a else 0.35
         score = t_overlap * 2.0 + a_overlap
         if score > best_score:
             best_score = score
             best_item = item
 
-    # Require reasonable title similarity so remixes/unrelated songs don't mismatch
-    if best_item and best_score >= 0.75:
+    if best_item and best_score >= 0.70:
         return best_item
     return None
-
 
 
 async def _is_embeddable(video_id: str) -> bool:
@@ -996,7 +1201,7 @@ async def _resolve_single_sp(video_id: str, title: str, artist: str) -> Optional
 async def health():
     return {
         "status": "ok",
-        "engine": "hybrid-320k-saavn+youtube-iframe",
+        "engine": "squadbeats-v6-direct-320k+recommendations+downloads",
         "http2": HTTP2_ENABLED,
         "cached_matches": len(SP_MATCH_CACHE),
     }
@@ -1173,6 +1378,7 @@ async def get_direct_audio(
         raise HTTPException(status_code=404, detail="No direct studio stream found")
     return {
         "directUrl": match["directUrl"],
+        "fallbackUrl": match.get("fallbackUrl", ""),
         "title": match["title"],
         "artist": match["artist"],
         "thumbnail": match["thumbnail"],
@@ -1190,7 +1396,7 @@ async def resolve_id(
     if videoId.startswith("sp_") and title:
         direct = await _find_direct_saavn_match(title, artist)
         if direct and direct.get("directUrl"):
-            return {"videoId": direct["videoId"], "directUrl": direct["directUrl"], "source": "saavn"}
+            return {"videoId": direct["videoId"], "directUrl": direct["directUrl"], "fallbackUrl": direct.get("fallbackUrl", ""), "source": "saavn"}
 
     # 2. Fallback to verified YouTube videoId
     resolved = await _resolve_single_sp(videoId, title, artist)
@@ -1250,6 +1456,225 @@ async def find_alt_video(
             return {"videoId": picked["videoId"], "title": picked.get("title", "")}
 
     raise HTTPException(status_code=404, detail="No embeddable alternative found")
+
+
+
+# ------------------------------------------------------------------
+# DOWNLOADS, MULTI-ARTIST RECOMMENDATIONS & ARTIST DISCOVERY (v6)
+# ------------------------------------------------------------------
+_DEFAULT_SEED_QUERIES = [
+    "Top Global Hits",
+    "Trending Hip Hop",
+    "Indie Alternative Classics",
+    "Desi Hip Hop Hits",
+    "Late Night R&B",
+    "Top Bollywood Hits",
+    "Electronic Chill Beats",
+    "Rock Anthems",
+]
+
+_DEFAULT_ARTISTS_POOL = [
+    ("Arctic Monkeys", "Indie Rock"),
+    ("Seedhe Maut", "Desi Hip-Hop"),
+    ("KRSNA", "Desi Hip-Hop"),
+    ("Travis Scott", "Hip-Hop"),
+    ("Tame Impala", "Psychedelic Pop"),
+    ("Frank Ocean", "R&B / Soul"),
+    ("Arijit Singh", "Bollywood"),
+    ("Kendrick Lamar", "Hip-Hop"),
+    ("Cigarettes After Sex", "Dream Pop"),
+    ("Metro Boomin", "Trap / Hip-Hop"),
+    ("Billie Eilish", "Alt Pop"),
+    ("Pritam", "Bollywood"),
+    ("Daft Punk", "Electronic"),
+    ("Lana Del Rey", "Indie Pop"),
+    ("Karan Aujla", "Punjabi Pop"),
+    ("Chase Atlantic", "Alt R&B"),
+]
+
+
+def _safe_filename(name: str) -> str:
+    cleaned = re.sub(r'[\\/*?:"<>|]+', "", name or "track").strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    return (cleaned[:90] or "squadbeats_track")
+
+
+@app.get("/api/download")
+async def download_song(
+    title: str = Query(..., min_length=1),
+    artist: str = Query(""),
+    url: str = Query(""),
+):
+    """Stream a 320kbps studio audio file as a browser/desktop attachment."""
+    direct_url = url.strip()
+    fallback_url = ""
+    if not direct_url or not direct_url.startswith("http"):
+        match = await _find_direct_saavn_match(title, artist)
+        if not match or not match.get("directUrl"):
+            raise HTTPException(
+                status_code=404,
+                detail="Direct download is not available for this track (studio stream not found).",
+            )
+        direct_url = match["directUrl"]
+        fallback_url = match.get("fallbackUrl", "")
+
+    clean_t, clean_a = _clean_lyrics_query(title, artist)
+    fname = _safe_filename(f"{clean_t} - {clean_a}" if clean_a else clean_t) + ".m4a"
+    client = _get_client()
+
+    candidates = [u for u in (direct_url, fallback_url) if u and u.startswith("http")]
+    for cand in candidates:
+        try:
+            req = client.build_request(
+                "GET",
+                cand,
+                headers={"User-Agent": "Mozilla/5.0", "Referer": "https://www.jiosaavn.com/"},
+            )
+            upstream = await client.send(req, stream=True)
+            if upstream.status_code < 400:
+                headers = {
+                    "Content-Disposition": f'attachment; filename="{fname}"',
+                    "Cache-Control": "no-store",
+                }
+                if "content-length" in upstream.headers:
+                    headers["Content-Length"] = upstream.headers["content-length"]
+
+                async def _iter():
+                    try:
+                        async for chunk in upstream.aiter_bytes(chunk_size=65536):
+                            yield chunk
+                    finally:
+                        await upstream.aclose()
+
+                return StreamingResponse(
+                    _iter(),
+                    media_type="audio/mp4",
+                    headers=headers,
+                )
+            await upstream.aclose()
+        except Exception:
+            continue
+
+    raise HTTPException(status_code=502, detail="Could not download audio stream from CDN.")
+
+
+@app.post("/api/recommendations")
+async def get_recommendations(payload: Dict[str, Any] = Body(default={})):
+    """Generate a varied, multi-artist recommendation feed from user seeds (or fresh mixed hits)."""
+    raw_seeds = payload.get("seeds") or []
+    exclude_ids = {str(x) for x in (payload.get("excludeIds") or []) if x}
+
+    seeds: List[str] = []
+    seen_s = set()
+    for s in raw_seeds:
+        st = str(s or "").strip()
+        if st and st.lower() not in seen_s:
+            seen_s.add(st.lower())
+            seeds.append(st)
+
+    if len(seeds) < 4:
+        pool = list(_DEFAULT_SEED_QUERIES)
+        random.shuffle(pool)
+        for q in pool:
+            if q.lower() not in seen_s:
+                seeds.append(q)
+                seen_s.add(q.lower())
+            if len(seeds) >= 4:
+                break
+    else:
+        random.shuffle(seeds)
+        seeds = seeds[:4]
+
+    async def _fetch_seed(q: str) -> List[Dict[str, Any]]:
+        saavn_list = await _search_saavn(q, 6)
+        if len(saavn_list) >= 3:
+            return saavn_list
+        yt_list = await _search_innertube(q, 6)
+        return saavn_list + yt_list
+
+    batches = await asyncio.gather(*[_fetch_seed(s) for s in seeds], return_exceptions=True)
+    valid_batches: List[List[Dict[str, Any]]] = [b for b in batches if isinstance(b, list) and b]
+
+    # Interleave across all seed batches & cap max 2 tracks per artist so feed is always varied
+    merged: List[Dict[str, Any]] = []
+    seen_titles = set()
+    artist_counts: Dict[str, int] = {}
+    max_len = max((len(b) for b in valid_batches), default=0)
+
+    for i in range(max_len):
+        for b in valid_batches:
+            if i >= len(b):
+                continue
+            t = b[i]
+            vid = str(t.get("videoId") or "")
+            if not vid or vid in exclude_ids:
+                continue
+            title_k = re.sub(r"[^a-z0-9]", "", (t.get("title") or "").lower())[:28]
+            if not title_k or title_k in seen_titles:
+                continue
+            primary_artist = (t.get("artist") or "unknown").split(",")[0].strip().lower()
+            if artist_counts.get(primary_artist, 0) >= 2:
+                continue
+            seen_titles.add(title_k)
+            artist_counts[primary_artist] = artist_counts.get(primary_artist, 0) + 1
+            merged.append(t)
+            if len(merged) >= 18:
+                break
+        if len(merged) >= 18:
+            break
+
+    return {"tracks": merged, "seedsUsed": seeds}
+
+
+@app.post("/api/artists/recommended")
+async def get_recommended_artists(payload: Dict[str, Any] = Body(default={})):
+    """Return a diverse list of recommended artists with real artwork."""
+    raw_seeds = payload.get("seeds") or []
+    followed = {str(a).strip().lower() for a in (payload.get("followed") or []) if a}
+
+    # Build candidate artist list: related from seeds + shuffled default pool
+    artist_candidates: List[Tuple[str, str]] = []
+    seen_names = set()
+
+    for s in raw_seeds[:4]:
+        name = str(s or "").split(",")[0].strip()
+        if name and len(name) > 1 and name.lower() not in seen_names:
+            seen_names.add(name.lower())
+            artist_candidates.append((name, "Because you listen"))
+
+    pool = list(_DEFAULT_ARTISTS_POOL)
+    random.shuffle(pool)
+    for name, genre in pool:
+        if name.lower() not in seen_names:
+            seen_names.add(name.lower())
+            artist_candidates.append((name, genre))
+        if len(artist_candidates) >= 10:
+            break
+
+    async def _hydrate_artist(name: str, tag: str) -> Dict[str, Any]:
+        thumb = "/assets/logo.png"
+        try:
+            tracks = await _search_saavn(name, 2)
+            if tracks and tracks[0].get("thumbnail"):
+                thumb = tracks[0]["thumbnail"]
+            else:
+                yt = await _search_innertube(f"{name} topic", 1)
+                if yt and yt[0].get("thumbnail"):
+                    thumb = yt[0]["thumbnail"]
+        except Exception:
+            pass
+        return {
+            "name": name,
+            "tag": "Following" if name.lower() in followed else tag,
+            "thumbnail": thumb,
+        }
+
+    artists = await asyncio.gather(
+        *[_hydrate_artist(n, g) for n, g in artist_candidates[:10]],
+        return_exceptions=True,
+    )
+    valid_artists = [a for a in artists if isinstance(a, dict)]
+    return {"artists": valid_artists}
 
 
 if WEB_DIR.exists():

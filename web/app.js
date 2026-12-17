@@ -11,6 +11,9 @@ const state = {
   liked: JSON.parse(localStorage.getItem("sb_liked") || "[]"),
   followed: JSON.parse(localStorage.getItem("sb_followed") || "[]"),
   history: JSON.parse(localStorage.getItem("sb_history") || "[]"),
+  downloads: JSON.parse(localStorage.getItem("sb_downloads") || "[]"),
+  recommendations: [],
+  recommendedArtists: [],
   queue: [],
   searchResults: [],
   searchQuery: "",
@@ -27,6 +30,7 @@ function saveState() {
   localStorage.setItem("sb_followed", JSON.stringify(state.followed));
   localStorage.setItem("sb_history", JSON.stringify(state.history.slice(0, 40)));
   localStorage.setItem("sb_imported_playlists", JSON.stringify(state.importedPlaylists));
+  localStorage.setItem("sb_downloads", JSON.stringify(state.downloads.slice(0, 100)));
 }
 
 const audio = document.getElementById("audioPlayer");
@@ -96,6 +100,173 @@ function toggleExpandWindow() {
   document.getElementById("expandBtn").textContent = icon;
   document.getElementById("railExpand").textContent = icon;
   saveState();
+}
+
+// ------------------------------------------------------------------
+
+// ------------------------------------------------------------------
+// TOAST NOTIFICATIONS & 320KBPS SONG DOWNLOADER (v6)
+// ------------------------------------------------------------------
+let toastTimer = null;
+function showToast(msg, duration = 2600) {
+  const el = document.getElementById("sbToast");
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), duration);
+}
+
+async function downloadTrack(track) {
+  if (!track) {
+    showToast("Select a song to download first");
+    return;
+  }
+  const title = cleanTitle(track.title, track.artist);
+  const artist = track.artist || "";
+  showToast(`Preparing download: ${title}...`);
+
+  // Resolve a direct 320kbps URL if not already present
+  let dlUrl = track.directUrl || "";
+  if (!dlUrl && !track.localUrl) {
+    try {
+      const p = new URLSearchParams({ title, artist });
+      const r = await fetch(`${API}/api/direct-audio?${p.toString()}`);
+      if (r.ok) {
+        const d = await r.json();
+        if (d.directUrl) {
+          dlUrl = d.directUrl;
+          track.directUrl = dlUrl;
+          track.fallbackUrl = d.fallbackUrl || "";
+        }
+      }
+    } catch (_) {}
+  }
+
+  if (!dlUrl && !track.localUrl) {
+    showToast("Studio download unavailable for this YouTube-only upload");
+    return;
+  }
+
+  const safeName = `${title}${artist ? " - " + artist : ""}`.replace(/[\\/*?:"<>|]+/g, "").trim() + ".m4a";
+
+  // Save in Downloads tab history
+  state.downloads = state.downloads.filter(t => t.videoId !== track.videoId);
+  state.downloads.unshift({ ...track, downloadedAt: Date.now() });
+  saveState();
+  if (state.view === "downloads") syncAllUI();
+
+  // Android native DownloadManager saves straight to Downloads/SquadBeats/
+  if (window.AndroidBridge && typeof window.AndroidBridge.downloadTrack === "function") {
+    try {
+      window.AndroidBridge.downloadTrack(dlUrl, safeName);
+      showToast(`Downloading to phone: ${title}`);
+      return;
+    } catch (_) {}
+  }
+
+  // Desktop / Web: trigger attachment stream via /api/download
+  const params = new URLSearchParams({ title, artist, url: dlUrl });
+  const link = document.createElement("a");
+  link.href = track.localUrl || `${API}/api/download?${params.toString()}`;
+  link.download = safeName;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  showToast(`Downloading: ${title}.m4a`);
+}
+
+function getPersonalSeeds() {
+  const seeds = [];
+  const seen = new Set();
+  const push = (val) => {
+    const clean = String(val || "").split(",")[0].trim();
+    if (clean && clean.length > 1 && !seen.has(clean.toLowerCase())) {
+      seen.add(clean.toLowerCase());
+      seeds.push(clean);
+    }
+  };
+  state.followed.forEach(push);
+  state.liked.slice(0, 6).forEach(t => push(t.artist));
+  state.history.slice(0, 8).forEach(t => push(t.artist));
+  return seeds;
+}
+
+async function loadHomeRecommendations(forceRefresh = false) {
+  const gh = document.getElementById("gridHeading");
+  if (forceRefresh && gh && state.view === "discover") {
+    gh.textContent = "Refreshing your mix...";
+  }
+  try {
+    const seeds = getPersonalSeeds();
+    const excludeIds = forceRefresh ? state.recommendations.map(t => t.videoId) : [];
+    const r = await fetch(`${API}/api/recommendations`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ seeds, excludeIds })
+    });
+    const d = await r.json();
+    if (d.tracks && d.tracks.length) {
+      state.recommendations = d.tracks;
+      if (!state.queue.length) {
+        // Populate initial queue with history's last track (if any) + fresh recommendations, WITHOUT auto-playing
+        if (state.history.length) {
+          const last = state.history[0];
+          state.queue = [last, ...d.tracks.filter(t => t.videoId !== last.videoId)];
+        } else {
+          state.queue = d.tracks;
+        }
+        state.currentIndex = 0;
+      }
+      syncAllUI();
+    }
+  } catch (_) {}
+}
+
+async function loadArtistRecommendations() {
+  try {
+    const seeds = getPersonalSeeds();
+    const r = await fetch(`${API}/api/artists/recommended`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ seeds, followed: state.followed })
+    });
+    const d = await r.json();
+    if (d.artists && d.artists.length) {
+      state.recommendedArtists = d.artists;
+      renderRecommendedArtists();
+    }
+  } catch (_) {}
+}
+
+function renderRecommendedArtists() {
+  const sec = document.getElementById("artistRecsSection");
+  const row = document.getElementById("artistRecsRow");
+  if (!sec || !row) return;
+  if (state.view !== "discover" || !state.recommendedArtists.length) {
+    sec.style.display = "none";
+    return;
+  }
+  sec.style.display = "block";
+  row.innerHTML = "";
+  state.recommendedArtists.forEach((art) => {
+    const card = document.createElement("div");
+    card.className = "artist-card";
+    const followed = isFollowed(art.name);
+    card.innerHTML = `
+      <div class="artist-avatar">
+        <img loading="lazy" src="${art.thumbnail || '/assets/logo.png'}" alt="" />
+      </div>
+      <div class="artist-name">${escapeHtml(art.name)}</div>
+      <div class="artist-tag">${followed ? "✓ Following" : escapeHtml(art.tag || "Artist")}</div>
+    `;
+    card.onclick = () => {
+      const inp = document.getElementById("spatialSearchInput");
+      if (inp) inp.value = art.name;
+      runSearch(art.name);
+    };
+    row.appendChild(card);
+  });
 }
 
 // ------------------------------------------------------------------
@@ -566,6 +737,7 @@ async function handleYtEmbedError() {
         const d = await r.json();
         if (d.directUrl) {
           cur.directUrl = d.directUrl;
+          cur.fallbackUrl = d.fallbackUrl || "";
           playDirectUrl(d.directUrl, token);
           return;
         }
@@ -741,6 +913,33 @@ async function playIndex(idx) {
   isPlayingState = true;
   syncAllUI();
 
+  // For standard studio tracks (albums, YouTube searches, etc.), try direct 320kbps JioSaavn FIRST
+  // so major-label tracks (The Weeknd, Arctic Monkeys, etc.) never hit YouTube Error 150!
+  const isYtOnlyEdit = /\b(slowed|reverb|remix|mashup|8d|sped\s*up|cover|live|concert|freestyle|unplugged|karaoke|instrumental|type\s*beat|reaction)\b/i.test(track.title || "");
+  if (!track._triedDirect && !isYtOnlyEdit && !track.videoId.startsWith("sp_")) {
+    track._triedDirect = true;
+    try {
+      const params = new URLSearchParams({
+        title: cleanTitle(track.title, track.artist),
+        artist: track.artist || ""
+      });
+      const r = await fetch(`${API}/api/direct-audio?${params.toString()}`);
+      if (token !== playSessionToken) return;
+      if (r.ok) {
+        const d = await r.json();
+        if (d.directUrl) {
+          track.directUrl = d.directUrl;
+          track.fallbackUrl = d.fallbackUrl || "";
+          playDirectUrl(d.directUrl, token);
+          setTimeout(() => {
+            if (token === playSessionToken) prebufferUpcoming(idx, token);
+          }, 350);
+          return;
+        }
+      }
+    } catch (_) {}
+  }
+
   let targetId = track.resolvedId || track.videoId;
   if (targetId.startsWith("sp_")) {
     setStatusNotice(`${track.artist} • Matching track...`);
@@ -756,6 +955,7 @@ async function playIndex(idx) {
       const d = await r.json();
       if (d.directUrl) {
         track.directUrl = d.directUrl;
+        track.fallbackUrl = d.fallbackUrl || "";
         playDirectUrl(d.directUrl, token);
         setTimeout(() => {
           if (token === playSessionToken) prebufferUpcoming(idx, token);
@@ -826,7 +1026,15 @@ audio.addEventListener("error", () => {
   if (activeEngine !== "local") return;
   const cur = state.queue[state.currentIndex];
   if (!cur || cur.localUrl) return;
-  // Direct CDN stream failed — seamlessly fall back to YouTube IFrame
+  // First try the 160kbps/96kbps fallback URL if 320kbps wasn't available on CDN
+  if (cur.fallbackUrl && cur.fallbackUrl !== audio.src) {
+    const fb = cur.fallbackUrl;
+    cur.fallbackUrl = "";
+    cur.directUrl = fb;
+    playDirectUrl(fb, playSessionToken);
+    return;
+  }
+  // Otherwise seamlessly fall back to YouTube IFrame
   cur.directUrl = "";
   cur._triedDirect = true;
   activeEngine = "yt";
@@ -949,7 +1157,12 @@ function renderAlbumDetail() {
         <div style="font-size:0.72rem; color:var(--text-sub);">${escapeHtml(t.artist)}</div>
       </div>
       <span class="time-mono">${escapeHtml(t.duration || "--:--")}</span>
+      <button class="row-dl-btn" title="Download 320kbps">⬇</button>
     `;
+    row.querySelector(".row-dl-btn").onclick = (ev) => {
+      ev.stopPropagation();
+      downloadTrack(t);
+    };
     row.onclick = () => playQueue(tracks, i);
     listEl.appendChild(row);
   });
@@ -1037,6 +1250,7 @@ function syncAllUI() {
     mainGridSec.style.display = "block";
   }
 
+  renderRecommendedArtists();
   const grid = document.getElementById("posterGrid");
   const heading = document.getElementById("gridHeading");
   const expandGridBtn = document.getElementById("toggleExpandGridBtn");
@@ -1066,24 +1280,56 @@ function syncAllUI() {
   } else {
     const list = state.view === "liked"
       ? state.liked
-      : (state.view === "search" ? state.searchResults : state.queue);
+      : (state.view === "downloads"
+        ? state.downloads
+        : (state.view === "search"
+          ? state.searchResults
+          : (state.view === "blend"
+            ? state.queue
+            : (state.recommendations.length ? state.recommendations : state.queue))));
     heading.textContent = state.view === "liked"
       ? `Liked Songs (${state.liked.length})`
-      : (state.view === "search"
-        ? `Search: "${state.searchQuery}" (${state.searchResults.length})`
-        : (state.view === "blend" ? "Blended Mix" : "You might like"));
-    list.slice(0, maxCards).forEach((t, i) => {
-      const card = document.createElement("div");
-      card.className = "poster-card";
-      card.innerHTML = `
-        <img loading="lazy" class="${t.isLetterboxed !== false ? 'crop-yt' : ''}" src="${t.thumbnail || '/assets/logo.png'}" alt="" />
-        <div class="poster-overlay">
-          <div class="poster-title">${escapeHtml(cleanTitle(t.title, t.artist))}</div>
-          <div class="poster-sub">${escapeHtml(t.artist)}</div>
-        </div>`;
-      card.onclick = () => playQueue(list, i);
-      grid.appendChild(card);
-    });
+      : (state.view === "downloads"
+        ? `Downloads (${state.downloads.length})`
+        : (state.view === "search"
+          ? `Search: "${state.searchQuery}" (${state.searchResults.length})`
+          : (state.view === "blend" ? "Blended Mix" : "Recommended for you")));
+    const refBtn = document.getElementById("refreshRecsBtn");
+    if (refBtn) refBtn.style.display = state.view === "discover" ? "inline-block" : "none";
+
+    if (!list.length) {
+      const emptyMsg = state.view === "downloads"
+        ? "No downloaded songs yet. Tap ⬇ on any track to save it."
+        : (state.view === "liked"
+          ? "No liked songs yet. Tap ♡ on any track to save it."
+          : (state.view === "search" ? `No results found for "${escapeHtml(state.searchQuery)}".` : "Loading your personalized mix..."));
+      grid.innerHTML = `<div style="grid-column:1/-1; padding:24px; text-align:center; color:var(--text-sub); font-size:0.86rem;">${emptyMsg}</div>`;
+    } else {
+      list.slice(0, maxCards).forEach((t, i) => {
+        const card = document.createElement("div");
+        card.className = "poster-card";
+        card.innerHTML = `
+          <div class="card-quick-actions">
+            <button class="card-mini-btn card-dl-btn" title="Download 320kbps">⬇</button>
+            <button class="card-mini-btn card-like-btn" title="Save">${isLiked(t.videoId) ? "♥" : "♡"}</button>
+          </div>
+          <img loading="lazy" class="${t.isLetterboxed !== false ? 'crop-yt' : ''}" src="${t.thumbnail || '/assets/logo.png'}" alt="" />
+          <div class="poster-overlay">
+            <div class="poster-title">${escapeHtml(cleanTitle(t.title, t.artist))}</div>
+            <div class="poster-sub">${escapeHtml(t.artist)}</div>
+          </div>`;
+        card.querySelector(".card-dl-btn").onclick = (ev) => {
+          ev.stopPropagation();
+          downloadTrack(t);
+        };
+        card.querySelector(".card-like-btn").onclick = (ev) => {
+          ev.stopPropagation();
+          toggleLike(t);
+        };
+        card.onclick = () => playQueue(list, i);
+        grid.appendChild(card);
+      });
+    }
   }
 
   // 2. CoverFlow Stage
@@ -1175,10 +1421,10 @@ async function runSearch(q) {
       .catch(() => ({ tracks: [] }));
     if (reqId !== searchReqToken) return;
     state.searchResults = trackRes.tracks || [];
-    if (state.searchResults.length) {
-      playQueue(state.searchResults, 0);
-    } else {
-      syncAllUI();
+    // NEVER auto-play on search — let the user pick which song to play without interrupting current audio!
+    syncAllUI();
+    if (state.mode !== "spatial") {
+      openSearchResultsModal(clean, state.searchResults);
     }
   } catch (_) {
     if (reqId === searchReqToken) syncAllUI();
@@ -1400,6 +1646,57 @@ document.getElementById("importForm").addEventListener("submit", async (e) => {
   }
 });
 
+
+// Search Results Modal for CoverFlow & Focus modes (lets user pick a track without interrupting playback)
+const searchModal = document.getElementById("searchModal");
+function openSearchResultsModal(query, tracks) {
+  if (!searchModal) return;
+  const titleEl = document.getElementById("smTitle");
+  const listEl = document.getElementById("searchModalList");
+  if (titleEl) titleEl.textContent = `Search: "${query}" (${tracks.length})`;
+  listEl.innerHTML = "";
+  if (!tracks.length) {
+    listEl.innerHTML = `<div style="color:var(--text-sub); padding:24px 0; text-align:center;">No songs found for "${escapeHtml(query)}".</div>`;
+  } else {
+    tracks.forEach((t, i) => {
+      const row = document.createElement("div");
+      row.className = "album-track-row";
+      row.innerHTML = `
+        <div class="thumb-wrap"><img class="${t.isLetterboxed !== false ? 'crop-yt' : ''}" src="${t.thumbnail || '/assets/logo.png'}" alt="" /></div>
+        <div style="flex:1; min-width:0;">
+          <div style="font-family:var(--font-display); font-size:0.86rem; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(cleanTitle(t.title, t.artist))}</div>
+          <div style="font-size:0.72rem; color:var(--text-sub); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(t.artist)}</div>
+        </div>
+        <span class="time-mono">${escapeHtml(t.duration || "--:--")}</span>
+        <button class="row-dl-btn" title="Download 320kbps">⬇</button>
+      `;
+      row.querySelector(".row-dl-btn").onclick = (ev) => {
+        ev.stopPropagation();
+        downloadTrack(t);
+      };
+      row.onclick = () => {
+        searchModal.classList.remove("open");
+        playQueue(tracks, i);
+      };
+      listEl.appendChild(row);
+    });
+  }
+  searchModal.classList.add("open");
+}
+
+if (searchModal) {
+  document.getElementById("closeSearchModal").onclick = () => searchModal.classList.remove("open");
+  searchModal.addEventListener("click", (e) => {
+    if (e.target === searchModal) searchModal.classList.remove("open");
+  });
+}
+
+document.getElementById("heroDownloadBtn").onclick = () => downloadTrack(state.queue[state.currentIndex]);
+document.getElementById("cfDownloadBtn").onclick = () => downloadTrack(state.queue[state.currentIndex]);
+document.getElementById("ocDownloadBtn").onclick = () => downloadTrack(state.queue[state.currentIndex]);
+document.getElementById("refreshRecsBtn").onclick = () => loadHomeRecommendations(true);
+document.getElementById("refreshArtistsBtn").onclick = () => loadArtistRecommendations();
+
 // Boot
 if (state.expandedWindow) {
   document.body.classList.add("expanded");
@@ -1408,18 +1705,19 @@ if (state.expandedWindow) {
 }
 setMode(state.mode);
 (function boot() {
-  fetch(`${API}/api/search?q=${encodeURIComponent("The Weeknd After Hours")}`)
-    .then(r => r.json())
-    .then(tr => {
-      if (tr.tracks && tr.tracks.length && !state.queue.length) {
-        state.queue = tr.tracks;
-        state.currentIndex = 0;
-        syncAllUI();
-      }
-    })
-    .catch(() => {});
+  // Restore last played track into hero cleanly (paused, never forced to The Weeknd!)
+  if (state.history.length && !state.queue.length) {
+    state.queue = state.history.slice(0, 12);
+    state.currentIndex = 0;
+    syncAllUI();
+  }
+  loadHomeRecommendations(false);
+  loadArtistRecommendations();
 
-  fetch(`${API}/api/albums?q=${encodeURIComponent("The Weeknd")}`)
+  // Preload albums based on user's top seed artist (or varied trending albums)
+  const seeds = getPersonalSeeds();
+  const albumSeed = seeds[0] || "Top Global Hits";
+  fetch(`${API}/api/albums?q=${encodeURIComponent(albumSeed)}`)
     .then(r => r.json())
     .then(al => {
       if (al.albums && al.albums.length) {

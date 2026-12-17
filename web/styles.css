@@ -1011,3 +1011,169 @@ body.expanded .lyrics-panel {
 
 .source-tag.spotify { color: #4ADE80; border-color: rgba(74, 222, 128, 0.4); }
 .source-tag.ytmusic { color: #FB7185; border-color: rgba(251, 113, 133, 0.4); }
+
+
+/* ================================================================
+   V6 UI OPTIMIZATIONS: ARTIST STRIP, CARD ACTIONS, TOAST & GPU
+   ================================================================ */
+.cf-poster {
+  will-change: transform, opacity;
+}
+
+.artist-strip {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  padding: 2px 2px 8px;
+  scroll-snap-type: x proximity;
+}
+
+.artist-card {
+  flex: 0 0 106px;
+  scroll-snap-align: start;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 10px 8px;
+  border-radius: 20px;
+  background: rgba(0, 0, 0, 0.24);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  cursor: pointer;
+  transition: transform 0.18s ease, border-color 0.18s ease, background 0.18s ease;
+}
+
+.artist-card:hover {
+  transform: translateY(-3px);
+  border-color: rgba(var(--dyn-accent-rgb), 0.55);
+  background: rgba(var(--dyn-accent-rgb), 0.10);
+}
+
+.artist-avatar {
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 2px solid rgba(var(--dyn-accent-rgb), 0.35);
+  box-shadow: 0 10px 22px rgba(0, 0, 0, 0.42);
+  margin-bottom: 8px;
+  background: #14161A;
+}
+
+.artist-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.artist-name {
+  font-family: var(--font-display);
+  font-size: 0.78rem;
+  font-weight: 700;
+  width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.artist-tag {
+  font-size: 0.65rem;
+  color: var(--dyn-accent);
+  opacity: 0.85;
+  margin-top: 2px;
+  width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.card-quick-actions {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 4;
+  display: flex;
+  gap: 5px;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+.poster-card:hover .card-quick-actions,
+.poster-card:focus-within .card-quick-actions {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .card-quick-actions {
+    opacity: 1;
+  }
+}
+
+.card-mini-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(8, 10, 14, 0.76);
+  backdrop-filter: blur(10px);
+  color: #FFFFFF;
+  font-size: 0.78rem;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.12s ease, background 0.16s ease, color 0.16s ease;
+}
+
+.card-mini-btn:hover {
+  background: var(--dyn-accent);
+  color: #071012;
+  transform: scale(1.08);
+}
+
+.row-dl-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: #FFFFFF;
+  font-size: 0.82rem;
+  cursor: pointer;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.row-dl-btn:hover {
+  background: var(--dyn-accent);
+  color: #071012;
+}
+
+.sb-toast {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%) translateY(20px);
+  z-index: 120;
+  padding: 10px 20px;
+  border-radius: 999px;
+  background: rgba(12, 16, 22, 0.90);
+  backdrop-filter: blur(20px);
+  border: 1px solid rgba(var(--dyn-accent-rgb), 0.50);
+  color: #FFFFFF;
+  font-family: var(--font-display);
+  font-size: 0.82rem;
+  font-weight: 700;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.22s ease, transform 0.22s ease;
+}
+
+.sb-toast.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}

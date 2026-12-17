@@ -26,6 +26,7 @@
       <button class="rail-btn active" data-view="discover" title="Discover">⌂</button>
       <button class="rail-btn" data-view="albums" title="Albums">◉</button>
       <button class="rail-btn" data-view="liked" title="Liked">♥</button>
+      <button class="rail-btn" data-view="downloads" title="Downloads">⬇</button>
       <button class="rail-btn" data-view="lyrics" title="Synced Lyrics">♪</button>
       <button class="rail-btn" data-view="blend" title="Blend">◎</button>
       <button class="rail-btn" data-view="import" title="Import from Spotify / YT Music">↓</button>
@@ -45,6 +46,7 @@
           <button class="tab-pill active" data-view="discover">Discover</button>
           <button class="tab-pill" data-view="albums">Albums</button>
           <button class="tab-pill" data-view="liked">Liked</button>
+          <button class="tab-pill" data-view="downloads">Downloads</button>
           <button class="tab-pill" data-view="lyrics">Lyrics</button>
           <button class="tab-pill" data-view="blend">Blend</button>
           <button class="tab-pill" data-view="import">Import</button>
@@ -93,6 +95,7 @@
                 <button id="heroLikeBtn" class="btn-glass">♡ Save</button>
                 <button id="heroNextBtn" class="btn-glass">⏭ Next</button>
                 <button id="heroLyricsBtn" class="btn-glass">♪ Lyrics</button>
+                <button id="heroDownloadBtn" class="btn-glass" title="Download 320kbps Audio">⬇ Download</button>
               </div>
             </div>
           </div>
@@ -126,11 +129,21 @@
             <div id="lyricsPanel" class="lyrics-panel"></div>
           </div>
 
+                    <!-- Recommended Artists Strip (Discover) -->
+          <div id="artistRecsSection" style="display:none;">
+            <div class="sub-head">
+              <span>Recommended Artists</span>
+              <button id="refreshArtistsBtn" class="link-btn">↻ Refresh</button>
+            </div>
+            <div id="artistRecsRow" class="artist-strip"></div>
+          </div>
+
           <!-- Main Grid Section (Tracks or Albums) -->
           <div id="mainGridSection">
             <div class="sub-head" style="margin-top:2px;">
               <div style="display:flex; align-items:center; gap:10px;">
-                <span id="gridHeading">You might like</span>
+                <span id="gridHeading">Recommended for you</span>
+                <button id="refreshRecsBtn" class="link-btn" title="Refresh Mix">↻ Refresh</button>
                 <button id="toggleExpandGridBtn" class="link-btn">Show more</button>
               </div>
               <div style="display:flex; align-items:center; gap:8px; width:240px;">
@@ -182,6 +195,7 @@
 
       <div style="display:flex; align-items:center; gap:4px;">
         <button id="cfLyricsBtn" class="icon-btn" title="Lyrics">♪</button>
+        <button id="cfDownloadBtn" class="icon-btn" title="Download 320kbps">⬇</button>
         <button id="cfLikeBtn" class="icon-btn">♡</button>
         <input id="cfVolBar" type="range" min="0" max="1" step="0.05" value="0.9" style="width:62px;" />
       </div>
@@ -226,6 +240,7 @@
           <button id="ocPlay" class="circle-btn primary">▶</button>
           <button id="ocNext" class="circle-btn">⏭</button>
           <button id="ocLyricsBtn" class="circle-btn" title="Lyrics">♪</button>
+          <button id="ocDownloadBtn" class="circle-btn" title="Download 320kbps">⬇</button>
         </div>
         <button id="ocFollowBtn" class="adaptive-pill">+ Follow</button>
       </div>
@@ -255,7 +270,24 @@
     <div id="ytDeckB" style="width:220px; height:220px;"></div>
   </div>
 
-  <audio id="audioPlayer"></audio>
+    <!-- FLOATING SEARCH RESULTS MODAL (For CoverFlow & Focus Modes — Never Auto-Plays) -->
+  <div id="searchModal" class="lyrics-modal">
+    <div class="lyrics-modal-box">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+        <div style="min-width:0;">
+          <div id="smTitle" style="font-family:var(--font-display); font-size:1.12rem; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Search Results</div>
+          <div id="smSub" style="font-size:0.78rem; color:var(--dyn-accent);">Pick any song to play — current track keeps playing</div>
+        </div>
+        <button id="closeSearchModal" class="btn-glass" style="padding:7px 16px;">Close</button>
+      </div>
+      <div id="searchModalList" class="lyrics-modal-scroll" style="gap:8px;"></div>
+    </div>
+  </div>
+
+  <!-- TOAST NOTIFICATION -->
+  <div id="sbToast" class="sb-toast"></div>
+
+  <audio id="audioPlayer" referrerpolicy="no-referrer"></audio>
   <script src="https://www.youtube.com/iframe_api"></script>
   <script src="/app.js"></script>
 </body>
