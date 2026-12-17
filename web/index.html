@@ -55,6 +55,7 @@
         </nav>
 
         <div class="topbar-right">
+          <button id="pcSettingsBtn" class="rail-btn" title="UI Settings">⚙</button>
           <button id="expandBtn" class="rail-btn" title="Expand / Collapse (F)">⤢</button>
           <div class="profile-pill" id="loadMp3Trigger" title="Load MP3s from Device">
             <img src="/assets/logo.png" alt="Squad Beats" />
@@ -171,6 +172,7 @@
         <input id="cfSearchInput" class="cf-search-pill" type="text" placeholder="Search songs or albums..." autocomplete="off" />
       </form>
       <button class="icon-btn" id="cfToOcean" title="Focus Card">✦</button>
+      <button class="icon-btn" id="cfSettingsBtn" title="UI Settings">⚙</button>
     </div>
 
     <div id="cfStage" class="cf-stage"></div>
@@ -212,7 +214,7 @@
         <span id="ocToCoverFlow">CoverFlow</span>
         <span style="opacity:1; font-weight:800;">Music</span>
       </div>
-      <span id="ocQuickSearch" style="cursor:pointer; letter-spacing:2px;">•••</span>
+      <div style="display:flex; gap:14px; align-items:center;"><span id="ocSettingsBtn" style="cursor:pointer;" title="UI Settings">⚙</span><span id="ocQuickSearch" style="cursor:pointer; letter-spacing:2px;">•••</span></div>
     </nav>
 
     <div class="ocean-card">
@@ -250,6 +252,206 @@
   </div>
 
   
+
+  <!-- ============================================================
+       MODE 4: STANDBY MINIMAL (Dark Landscape Split — image_c41e62.jpg)
+       ============================================================ -->
+  <div id="mode-standby" class="mode-screen">
+    <div class="sb-topbar">
+      <button class="sb-pill-btn" id="sbSettingsBtn" title="Switch UI">⚙ UI</button>
+      <form id="sbSearchForm" class="sb-search-wrap">
+        <input id="sbSearchInput" type="text" placeholder="Search songs, artists..." autocomplete="off" />
+      </form>
+      <div style="display:flex; gap:8px;">
+        <button class="sb-pill-btn" id="sbLyricsBtn" title="Lyrics">♪</button>
+        <button class="sb-pill-btn" id="sbDownloadBtn" title="Download 320kbps">⬇</button>
+      </div>
+    </div>
+
+    <div class="sb-card">
+      <div class="sb-art-col">
+        <div class="sb-art-frame">
+          <img id="sbArt" src="/assets/logo.png" alt="" />
+        </div>
+      </div>
+
+      <div class="sb-ctrl-col">
+        <div class="sb-meta-block">
+          <div class="sb-brand-row">
+            <span class="sb-brand-dot">♪</span>
+            <span class="sb-brand-label">SQUAD BEATS</span>
+          </div>
+          <div id="sbTitle" class="sb-title">Squad Beats</div>
+          <div id="sbArtist" class="sb-artist">Pick a track to play</div>
+        </div>
+
+        <div class="sb-scrub-block">
+          <input id="sbSeekBar" class="sb-thick-range" type="range" min="0" max="100" value="0" />
+          <div class="sb-time-row">
+            <span id="sbCurTime" class="time-mono">0:00</span>
+            <span id="sbRemTime" class="time-mono">-0:00</span>
+          </div>
+        </div>
+
+        <div class="sb-transport-row">
+          <button id="sbPrevBtn" class="sb-trans-btn" title="Previous">⏮</button>
+          <button id="sbPlayBtn" class="sb-trans-btn main" title="Play / Pause">▶</button>
+          <button id="sbNextBtn" class="sb-trans-btn" title="Next">⏭</button>
+          <button id="sbLikeBtn" class="sb-trans-btn sub" title="Save">♡</button>
+        </div>
+
+        <div class="sb-vol-row">
+          <span class="sb-vol-ico">🔈</span>
+          <input id="sbVolBar" class="sb-thick-range vol" type="range" min="0" max="1" step="0.02" value="0.9" />
+          <span class="sb-vol-ico">🔊</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================
+       MODE 5: EDITORIAL OS (Mobile-Only UI & Optional PC Mode — video_1.mp4)
+       ============================================================ -->
+  <div id="mode-editorial" class="mode-screen">
+    <div id="edShell" class="ed-shell">
+      <!-- Top Bar -->
+      <header class="ed-topbar">
+        <button id="edDirBtn" class="ed-top-btn" title="Library & Search">☰</button>
+        <div class="ed-top-pill" id="edTopBadge">SQUAD BEATS</div>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <button id="edSettingsBtn" class="ed-top-btn pc-only-btn" title="Switch PC UI">⚙</button>
+          <button id="edStackBtn" class="ed-top-btn" title="Card Stack View">⌄</button>
+        </div>
+      </header>
+
+      <!-- SUB-VIEW A: FULL-BLEED COLOR-CODED HERO CARD (00:00–00:06 of video) -->
+      <section id="edHeroView" class="ed-subview active">
+        <div class="ed-title-zone">
+          <div id="edBigTitle" class="ed-big-title">Squad Beats</div>
+          <div class="ed-sub-row">
+            <div class="ed-avatar-pills" id="edMiniAvatars"></div>
+            <span id="edSubArtist" class="ed-sub-artist">Tap ☰ to search or pick a track</span>
+          </div>
+        </div>
+
+        <div class="ed-hero-grid">
+          <div class="ed-art-box" id="edArtTap">
+            <img id="edHeroArt" src="/assets/logo.png" alt="" />
+          </div>
+          <div class="ed-action-col">
+            <button id="edPlayTile" class="ed-tile light">
+              <span id="edPlayIcon" class="ed-tile-ico">▶</span>
+              <span id="edPlayLabel" class="ed-tile-txt">Play<br />Track</span>
+            </button>
+            <button id="edSaveTile" class="ed-tile dark">
+              <span id="edSaveIcon" class="ed-tile-ico">+</span>
+              <span id="edSaveLabel" class="ed-tile-txt">Save<br />Song</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Scrubber & Quick Controls -->
+        <div class="ed-player-strip">
+          <div class="ed-scrub-line">
+            <span id="edCurTime" class="ed-mono">0:00</span>
+            <input id="edSeekBar" class="ed-range" type="range" min="0" max="100" value="0" />
+            <span id="edDurTime" class="ed-mono">0:00</span>
+          </div>
+          <div class="ed-ctrl-bar">
+            <button id="edPrevBtn" class="ed-ctrl-btn" title="Previous">⏮</button>
+            <button id="edLyricsBtn" class="ed-ctrl-btn" title="Synced Lyrics">♪ Lyrics</button>
+            <button id="edDownloadBtn" class="ed-ctrl-btn" title="Download 320kbps">⬇ Save</button>
+            <button id="edNextBtn" class="ed-ctrl-btn" title="Next">⏭</button>
+          </div>
+        </div>
+
+        <!-- Bottom Mosaic Strip (Upcoming / Recommendations) -->
+        <div class="ed-mosaic-block">
+          <div class="ed-mosaic-head">
+            <span>Up Next &amp; Mix</span>
+            <button id="edRefreshMixBtn" class="ed-link-btn">↻ Refresh</button>
+          </div>
+          <div id="edMosaicRow" class="ed-mosaic-row"></div>
+        </div>
+      </section>
+
+      <!-- SUB-VIEW B: VERTICAL COLOR-BLOCKED STACKED DECK (00:07–00:10 of video) -->
+      <section id="edStackView" class="ed-subview">
+        <div class="ed-stack-scroll" id="edStackList"></div>
+      </section>
+
+      <!-- SUB-VIEW C: CLEAN LIGHT EDITORIAL DIRECTORY (00:12 of video) -->
+      <section id="edDirView" class="ed-subview ed-dir-surface">
+        <div class="ed-dir-head">
+          <div class="ed-dir-title">Library</div>
+          <button id="edDirCloseBtn" class="ed-dir-close">✕</button>
+        </div>
+
+        <form id="edSearchForm" class="ed-dir-search">
+          <span>⌕</span>
+          <input id="edSearchInput" type="text" placeholder="Search songs, artists, albums..." autocomplete="off" />
+        </form>
+
+        <div class="ed-dir-tabs" id="edDirTabs">
+          <button class="ed-dir-tab active" data-edtab="discover">For You</button>
+          <button class="ed-dir-tab" data-edtab="artists">Artists</button>
+          <button class="ed-dir-tab" data-edtab="search">Search</button>
+          <button class="ed-dir-tab" data-edtab="liked">Liked</button>
+          <button class="ed-dir-tab" data-edtab="downloads">Downloads</button>
+          <button class="ed-dir-tab" data-edtab="import">Import</button>
+        </div>
+
+        <!-- Inline Import Box inside Editorial Directory -->
+        <div id="edImportBox" class="ed-dir-import" style="display:none;">
+          <form id="edImportForm" style="display:flex; gap:8px;">
+            <input id="edImportInput" type="text" placeholder="Paste Spotify or YouTube Music URL..." autocomplete="off" />
+            <button id="edImportSubmit" type="submit">Import</button>
+          </form>
+          <div id="edImportStatus" style="font-size:0.75rem; margin-top:6px; opacity:0.75;"></div>
+        </div>
+
+        <div id="edDirContent" class="ed-dir-list"></div>
+      </section>
+    </div>
+  </div>
+
+  <!-- ============================================================
+       PC UI SETTINGS MODAL (Switch UI on Desktop / Website)
+       ============================================================ -->
+  <div id="settingsModal" class="lyrics-modal">
+    <div class="lyrics-modal-box" style="max-width:540px; height:auto; max-height:84vh;">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+        <div>
+          <div style="font-family:var(--font-display); font-size:1.18rem; font-weight:800;">PC Interface Settings</div>
+          <div style="font-size:0.78rem; color:var(--dyn-accent);">Choose your preferred desktop layout</div>
+        </div>
+        <button id="closeSettingsModal" class="btn-glass" style="padding:7px 16px;">Done</button>
+      </div>
+      <div class="ui-picker-grid">
+        <button class="ui-pick-card" data-pick-mode="spatial">
+          <div class="ui-pick-title">Spatial Window</div>
+          <div class="ui-pick-sub">Full frosted-glass desktop dashboard with queue, artists &amp; albums</div>
+        </button>
+        <button class="ui-pick-card" data-pick-mode="coverflow">
+          <div class="ui-pick-title">CoverFlow Stage</div>
+          <div class="ui-pick-sub">3D fanned album-art carousel with floating transport dock</div>
+        </button>
+        <button class="ui-pick-card" data-pick-mode="standby">
+          <div class="ui-pick-title">StandBy Minimal</div>
+          <div class="ui-pick-sub">Sleek dark landscape split-screen player with thick scrubber &amp; volume</div>
+        </button>
+        <button class="ui-pick-card" data-pick-mode="editorial">
+          <div class="ui-pick-title">Editorial OS</div>
+          <div class="ui-pick-sub">Bold color-coded Swiss card deck &amp; stacked artist cards</div>
+        </button>
+        <button class="ui-pick-card" data-pick-mode="ocean">
+          <div class="ui-pick-title">Focus Card</div>
+          <div class="ui-pick-sub">Compact adaptive floating card player</div>
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- FLOATING SYNCED LYRICS OVERLAY (CoverFlow & Focus Modes) -->
   <div id="lyricsModal" class="lyrics-modal">
     <div class="lyrics-modal-box">

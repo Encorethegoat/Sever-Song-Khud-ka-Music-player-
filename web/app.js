@@ -1729,3 +1729,464 @@ setMode(state.mode);
 })();
 
 window.addEventListener("resize", () => { if (state.mode === "coverflow") syncAllUI(); });
+
+
+// ==================================================================
+// V7 UI ENGINE: MOBILE-ONLY EDITORIAL OS + PC STANDBY + SETTINGS
+// ==================================================================
+const ED_PALETTES = [
+  { bg: "#C7CCD1", ink: "#0B0C0E", muted: "rgba(11,12,14,0.62)", tile: "rgba(255,255,255,0.38)", border: "rgba(11,12,14,0.16)" },
+  { bg: "#B3191B", ink: "#0B0C0E", muted: "rgba(11,12,14,0.70)", tile: "rgba(255,255,255,0.20)", border: "rgba(11,12,14,0.22)" },
+  { bg: "#2B4FC9", ink: "#0B0C0E", muted: "rgba(11,12,14,0.68)", tile: "rgba(255,255,255,0.22)", border: "rgba(11,12,14,0.22)" },
+  { bg: "#F5DC16", ink: "#0B0C0E", muted: "rgba(11,12,14,0.68)", tile: "rgba(255,255,255,0.34)", border: "rgba(11,12,14,0.18)" },
+  { bg: "#B8A2E4", ink: "#0B0C0E", muted: "rgba(11,12,14,0.64)", tile: "rgba(255,255,255,0.32)", border: "rgba(11,12,14,0.16)" },
+  { bg: "#7ADFC5", ink: "#0B0C0E", muted: "rgba(11,12,14,0.64)", tile: "rgba(255,255,255,0.34)", border: "rgba(11,12,14,0.16)" },
+  { bg: "#E06641", ink: "#0B0C0E", muted: "rgba(11,12,14,0.68)", tile: "rgba(255,255,255,0.26)", border: "rgba(11,12,14,0.20)" }
+];
+
+let edSubView = "hero"; // "hero" | "stack" | "dir"
+let edDirTab = "discover"; // "discover" | "artists" | "search" | "liked" | "downloads" | "import"
+
+function isMobileOnlyDevice() {
+  return Boolean(window.AndroidBridge) || window.innerWidth <= 768;
+}
+
+function getEditorialPalette(keyStr) {
+  let h = 0;
+  const s = String(keyStr || "sb");
+  for (let i = 0; i < s.length; i++) h = ((h << 5) - h) + s.charCodeAt(i);
+  return ED_PALETTES[Math.abs(h) % ED_PALETTES.length];
+}
+
+function setEditorialSubView(sub) {
+  edSubView = sub;
+  document.getElementById("edHeroView")?.classList.toggle("active", sub === "hero");
+  document.getElementById("edStackView")?.classList.toggle("active", sub === "stack");
+  document.getElementById("edDirView")?.classList.toggle("active", sub === "dir");
+  const stackBtn = document.getElementById("edStackBtn");
+  if (stackBtn) stackBtn.textContent = sub === "stack" ? "⌃" : "⌄";
+  if (sub === "stack") renderEditorialStack();
+  if (sub === "dir") renderEditorialDirectory();
+}
+
+function renderEditorialHero() {
+  const shell = document.getElementById("edShell");
+  if (!shell) return;
+  const cur = state.queue[state.currentIndex];
+  const pal = getEditorialPalette(cur ? (cur.artist || cur.title) : "default");
+
+  shell.style.setProperty("--ed-bg", pal.bg);
+  shell.style.setProperty("--ed-ink", pal.ink);
+  shell.style.setProperty("--ed-muted", pal.muted);
+  shell.style.setProperty("--ed-tile-light", pal.tile);
+  shell.style.setProperty("--ed-border", pal.border);
+
+  if (cur) {
+    document.getElementById("edBigTitle").textContent = cleanTitle(cur.title, cur.artist);
+    document.getElementById("edSubArtist").textContent = cur.artist || "Squad Beats";
+    const img = document.getElementById("edHeroArt");
+    img.src = cur.thumbnail || "/assets/logo.png";
+    img.className = cur.isLetterboxed !== false ? "crop-yt" : "";
+
+    document.getElementById("edPlayIcon").textContent = isPlayingState ? "❚❚" : "▶";
+    document.getElementById("edPlayLabel").innerHTML = isPlayingState ? "Pause<br />Track" : "Play<br />Track";
+    const liked = isLiked(cur.videoId);
+    document.getElementById("edSaveIcon").textContent = liked ? "♥" : "+";
+    document.getElementById("edSaveLabel").innerHTML = liked ? "Saved<br />Song" : "Save<br />Song";
+  }
+
+  // Mini avatar cluster from next 3 tracks
+  const avBox = document.getElementById("edMiniAvatars");
+  if (avBox) {
+    avBox.innerHTML = "";
+    state.queue.slice(0, 3).forEach((t) => {
+      const im = document.createElement("img");
+      im.src = t.thumbnail || "/assets/logo.png";
+      avBox.appendChild(im);
+    });
+  }
+
+  // Bottom mosaic strip
+  const mosaic = document.getElementById("edMosaicRow");
+  if (mosaic) {
+    mosaic.innerHTML = "";
+    const list = state.queue.length ? state.queue : state.recommendations;
+    list.slice(0, 14).forEach((t, i) => {
+      const box = document.createElement("div");
+      box.className = "ed-mosaic-item" + (i === state.currentIndex ? " active" : "");
+      box.innerHTML = `<img loading="lazy" class="${t.isLetterboxed !== false ? 'crop-yt' : ''}" src="${t.thumbnail || '/assets/logo.png'}" alt="" />`;
+      box.onclick = () => playQueue(list, i);
+      mosaic.appendChild(box);
+    });
+  }
+}
+
+function renderEditorialStack() {
+  const listEl = document.getElementById("edStackList");
+  if (!listEl) return;
+  listEl.innerHTML = "";
+  const list = state.queue.length ? state.queue : state.recommendations;
+  if (!list.length) {
+    listEl.innerHTML = `<div style="color:#fff; padding:28px; text-align:center; opacity:0.7;">Loading your tracks...</div>`;
+    return;
+  }
+  list.slice(0, 16).forEach((t, i) => {
+    const pal = ED_PALETTES[i % ED_PALETTES.length];
+    const card = document.createElement("div");
+    card.className = "ed-stack-card";
+    card.style.background = pal.bg;
+    card.style.color = pal.ink;
+    card.innerHTML = `
+      <div style="flex:1; min-width:0;">
+        <div class="ed-stack-title">${escapeHtml(cleanTitle(t.title, t.artist))}</div>
+        <div class="ed-stack-sub">${escapeHtml(t.artist)} • ${escapeHtml(t.duration || "--:--")}</div>
+      </div>
+      <div class="ed-stack-thumb">
+        <img loading="lazy" class="${t.isLetterboxed !== false ? 'crop-yt' : ''}" src="${t.thumbnail || '/assets/logo.png'}" alt="" />
+      </div>
+    `;
+    card.onclick = () => {
+      playQueue(list, i);
+      setEditorialSubView("hero");
+    };
+    listEl.appendChild(card);
+  });
+}
+
+function renderEditorialDirectory() {
+  const box = document.getElementById("edDirContent");
+  const impBox = document.getElementById("edImportBox");
+  if (!box) return;
+  box.innerHTML = "";
+  if (impBox) impBox.style.display = edDirTab === "import" ? "block" : "none";
+
+  document.querySelectorAll(".ed-dir-tab").forEach((b) => {
+    b.classList.toggle("active", b.dataset.edtab === edDirTab);
+  });
+
+  if (edDirTab === "artists") {
+    if (!state.recommendedArtists.length) {
+      box.innerHTML = `<div style="padding:20px; text-align:center; opacity:0.6;">Loading recommended artists...</div>`;
+      return;
+    }
+    state.recommendedArtists.forEach((art) => {
+      const row = document.createElement("div");
+      row.className = "ed-dir-row";
+      row.innerHTML = `
+        <div class="ed-dir-row-thumb" style="border-radius:50%;"><img src="${art.thumbnail || '/assets/logo.png'}" alt="" /></div>
+        <div style="flex:1; min-width:0;">
+          <div class="ed-dir-row-title">${escapeHtml(art.name)}</div>
+          <div class="ed-dir-row-sub">${escapeHtml(art.tag || "Artist")}</div>
+        </div>
+        <span style="font-size:0.8rem; font-weight:800; opacity:0.5;">→</span>
+      `;
+      row.onclick = () => {
+        document.getElementById("edSearchInput").value = art.name;
+        edDirTab = "search";
+        runSearch(art.name);
+      };
+      box.appendChild(row);
+    });
+    return;
+  }
+
+  if (edDirTab === "import") {
+    if (!state.importedPlaylists.length) {
+      box.innerHTML = `<div style="padding:20px; text-align:center; opacity:0.6;">Paste any public Spotify or YouTube Music link above.</div>`;
+      return;
+    }
+    state.importedPlaylists.forEach((pl) => {
+      const row = document.createElement("div");
+      row.className = "ed-dir-row";
+      row.innerHTML = `
+        <div class="ed-dir-row-thumb"><img src="${pl.thumbnail || '/assets/logo.png'}" alt="" /></div>
+        <div style="flex:1; min-width:0;">
+          <div class="ed-dir-row-title">${escapeHtml(pl.name)}</div>
+          <div class="ed-dir-row-sub">${escapeHtml(pl.source)} • ${pl.tracks.length} tracks</div>
+        </div>
+        <span style="font-size:0.8rem; font-weight:800;">▶</span>
+      `;
+      row.onclick = () => {
+        playQueue(pl.tracks, 0);
+        setEditorialSubView("hero");
+      };
+      box.appendChild(row);
+    });
+    return;
+  }
+
+  const list = edDirTab === "liked"
+    ? state.liked
+    : (edDirTab === "downloads"
+      ? state.downloads
+      : (edDirTab === "search"
+        ? state.searchResults
+        : (state.recommendations.length ? state.recommendations : state.queue)));
+
+  if (!list.length) {
+    box.innerHTML = `<div style="padding:24px; text-align:center; opacity:0.6;">No tracks here yet.</div>`;
+    return;
+  }
+
+  list.forEach((t, i) => {
+    const row = document.createElement("div");
+    row.className = "ed-dir-row";
+    row.innerHTML = `
+      <div class="ed-dir-row-thumb"><img class="${t.isLetterboxed !== false ? 'crop-yt' : ''}" src="${t.thumbnail || '/assets/logo.png'}" alt="" /></div>
+      <div style="flex:1; min-width:0;">
+        <div class="ed-dir-row-title">${escapeHtml(cleanTitle(t.title, t.artist))}</div>
+        <div class="ed-dir-row-sub">${escapeHtml(t.artist)} • ${escapeHtml(t.duration || "--:--")}</div>
+      </div>
+      <button class="ed-dir-dl" title="Download 320kbps">⬇</button>
+    `;
+    row.querySelector(".ed-dir-dl").onclick = (ev) => {
+      ev.stopPropagation();
+      downloadTrack(t);
+    };
+    row.onclick = () => {
+      playQueue(list, i);
+      setEditorialSubView("hero");
+    };
+    box.appendChild(row);
+  });
+}
+
+function renderStandByUI() {
+  const cur = state.queue[state.currentIndex];
+  const playBtn = document.getElementById("sbPlayBtn");
+  if (playBtn) playBtn.textContent = isPlayingState ? "❚❚" : "▶";
+  if (!cur) return;
+  const img = document.getElementById("sbArt");
+  if (img) {
+    img.src = cur.thumbnail || "/assets/logo.png";
+    img.className = cur.isLetterboxed !== false ? "crop-yt" : "";
+  }
+  const tEl = document.getElementById("sbTitle");
+  const aEl = document.getElementById("sbArtist");
+  if (tEl) tEl.textContent = cleanTitle(cur.title, cur.artist);
+  if (aEl) aEl.textContent = cur.artist || "Squad Beats";
+  const lBtn = document.getElementById("sbLikeBtn");
+  if (lBtn) lBtn.textContent = isLiked(cur.videoId) ? "♥" : "♡";
+}
+
+// Wrap syncAllUI to also update StandBy Minimal & Editorial OS
+const _v6SyncAllUI = syncAllUI;
+syncAllUI = function () {
+  _v6SyncAllUI();
+  renderStandByUI();
+  renderEditorialHero();
+  if (edSubView === "stack") renderEditorialStack();
+  if (edSubView === "dir") renderEditorialDirectory();
+};
+
+// Wrap setStatusNotice so StandBy & Editorial also display status updates
+const _v6SetStatus = setStatusNotice;
+setStatusNotice = function (text) {
+  _v6SetStatus(text);
+  ["sbArtist", "edSubArtist"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  });
+};
+
+// Wrap updateProgressUI to sync StandBy, Editorial, and Android iPod widget progress bar
+let _lastAndroidProgTs = 0;
+const _v6UpdateProgress = updateProgressUI;
+updateProgressUI = function () {
+  _v6UpdateProgress();
+  const cur = getCurrentTimeSec();
+  const dur = getDurationSec();
+  if (dur > 0) {
+    const pct = Math.min(100, Math.max(0, (cur / dur) * 100));
+    const sbSeek = document.getElementById("sbSeekBar");
+    const edSeek = document.getElementById("edSeekBar");
+    if (sbSeek) sbSeek.value = pct;
+    if (edSeek) edSeek.value = pct;
+    const sbC = document.getElementById("sbCurTime");
+    const sbR = document.getElementById("sbRemTime");
+    if (sbC) sbC.textContent = fmtTime(cur);
+    if (sbR) sbR.textContent = "-" + fmtTime(Math.max(0, dur - cur));
+    const edC = document.getElementById("edCurTime");
+    const edD = document.getElementById("edDurTime");
+    if (edC) edC.textContent = fmtTime(cur);
+    if (edD) edD.textContent = fmtTime(dur);
+
+    const now = Date.now();
+    if (window.AndroidBridge && typeof window.AndroidBridge.updateProgress === "function" && now - _lastAndroidProgTs > 2000) {
+      _lastAndroidProgTs = now;
+      try {
+        window.AndroidBridge.updateProgress(Math.floor(cur), Math.floor(dur));
+      } catch (_) {}
+    }
+  }
+};
+
+// Wrap runSearch so Editorial OS opens Directory -> Search tab (never auto-plays!)
+const _v6RunSearch = runSearch;
+runSearch = async function (q) {
+  if (state.mode === "editorial") {
+    const clean = String(q || "").trim();
+    if (!clean) return;
+    edDirTab = "search";
+    setEditorialSubView("dir");
+    const box = document.getElementById("edDirContent");
+    if (box) box.innerHTML = `<div style="padding:24px; text-align:center; opacity:0.65;">Searching "${escapeHtml(clean)}"...</div>`;
+    try {
+      const r = await fetch(`${API}/api/search?q=${encodeURIComponent(clean)}`).then(x => x.json());
+      state.searchQuery = clean;
+      state.searchResults = r.tracks || [];
+      renderEditorialDirectory();
+    } catch (_) {
+      renderEditorialDirectory();
+    }
+    return;
+  }
+  await _v6RunSearch(q);
+};
+
+// PC Settings Modal logic
+const settingsModal = document.getElementById("settingsModal");
+function openSettingsModal() {
+  if (isMobileOnlyDevice() || !settingsModal) return;
+  document.querySelectorAll(".ui-pick-card").forEach((card) => {
+    card.classList.toggle("active", card.dataset.pickMode === state.mode);
+  });
+  settingsModal.classList.add("open");
+}
+
+["pcSettingsBtn", "cfSettingsBtn", "ocSettingsBtn", "sbSettingsBtn", "edSettingsBtn"].forEach((id) => {
+  const el = document.getElementById(id);
+  if (el) el.onclick = openSettingsModal;
+});
+
+if (settingsModal) {
+  document.getElementById("closeSettingsModal").onclick = () => settingsModal.classList.remove("open");
+  settingsModal.addEventListener("click", (e) => {
+    if (e.target === settingsModal) settingsModal.classList.remove("open");
+  });
+  document.querySelectorAll(".ui-pick-card").forEach((card) => {
+    card.onclick = () => {
+      setMode(card.dataset.pickMode);
+      settingsModal.classList.remove("open");
+      showToast(`Switched UI to ${card.querySelector(".ui-pick-title").textContent}`);
+    };
+  });
+}
+
+// Wire StandBy Minimal Controls
+document.getElementById("sbPlayBtn")?.addEventListener("click", togglePlay);
+document.getElementById("sbPrevBtn")?.addEventListener("click", playPrev);
+document.getElementById("sbNextBtn")?.addEventListener("click", playNext);
+document.getElementById("sbLikeBtn")?.addEventListener("click", () => toggleLike(state.queue[state.currentIndex]));
+document.getElementById("sbLyricsBtn")?.addEventListener("click", openLyricsModal);
+document.getElementById("sbDownloadBtn")?.addEventListener("click", () => downloadTrack(state.queue[state.currentIndex]));
+document.getElementById("sbSearchForm")?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  runSearch(document.getElementById("sbSearchInput").value);
+});
+document.getElementById("sbSeekBar")?.addEventListener("input", (e) => {
+  const dur = getDurationSec();
+  if (dur > 0) seekToSeconds((Number(e.target.value) / 100) * dur);
+});
+document.getElementById("sbVolBar")?.addEventListener("input", (e) => {
+  const val = Number(e.target.value);
+  audio.volume = val;
+  const cfVol = document.getElementById("cfVolBar");
+  if (cfVol) cfVol.value = val;
+  const d = getActiveDeck();
+  if (d.ready && d.player && typeof d.player.setVolume === "function") {
+    d.player.setVolume(Math.round(val * 100));
+    if (val > 0) d.player.unMute();
+  }
+});
+
+// Wire Editorial OS Controls
+document.getElementById("edPlayTile")?.addEventListener("click", togglePlay);
+document.getElementById("edArtTap")?.addEventListener("click", togglePlay);
+document.getElementById("edSaveTile")?.addEventListener("click", () => toggleLike(state.queue[state.currentIndex]));
+document.getElementById("edPrevBtn")?.addEventListener("click", playPrev);
+document.getElementById("edNextBtn")?.addEventListener("click", playNext);
+document.getElementById("edLyricsBtn")?.addEventListener("click", openLyricsModal);
+document.getElementById("edDownloadBtn")?.addEventListener("click", () => downloadTrack(state.queue[state.currentIndex]));
+document.getElementById("edRefreshMixBtn")?.addEventListener("click", () => loadHomeRecommendations(true));
+document.getElementById("edSeekBar")?.addEventListener("input", (e) => {
+  const dur = getDurationSec();
+  if (dur > 0) seekToSeconds((Number(e.target.value) / 100) * dur);
+});
+document.getElementById("edStackBtn")?.addEventListener("click", () => {
+  setEditorialSubView(edSubView === "stack" ? "hero" : "stack");
+});
+document.getElementById("edDirBtn")?.addEventListener("click", () => setEditorialSubView("dir"));
+document.getElementById("edDirCloseBtn")?.addEventListener("click", () => setEditorialSubView("hero"));
+
+document.querySelectorAll(".ed-dir-tab").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    edDirTab = btn.dataset.edtab;
+    renderEditorialDirectory();
+  });
+});
+
+document.getElementById("edSearchForm")?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  runSearch(document.getElementById("edSearchInput").value);
+});
+
+document.getElementById("edImportForm")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const inp = document.getElementById("edImportInput");
+  const st = document.getElementById("edImportStatus");
+  const url = inp.value.trim();
+  if (!url) return;
+  st.textContent = "Importing playlist...";
+  try {
+    const r = await fetch(`${API}/api/import`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url })
+    });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || "Import failed");
+    state.importedPlaylists = state.importedPlaylists.filter(p => p.id !== data.id);
+    state.importedPlaylists.unshift(data);
+    saveState();
+    inp.value = "";
+    st.textContent = `Imported "${data.name}" (${data.tracks.length} tracks)`;
+    renderEditorialDirectory();
+  } catch (err) {
+    st.textContent = err.message || "Could not import link.";
+  }
+});
+
+// Swipe Left/Right on Editorial Hero Card for Next/Previous track (just like video_1.mp4!)
+let _edTouchX = 0;
+const edHeroEl = document.getElementById("edHeroView");
+if (edHeroEl) {
+  edHeroEl.addEventListener("touchstart", (e) => {
+    if (e.touches && e.touches.length === 1) _edTouchX = e.touches[0].clientX;
+  }, { passive: true });
+  edHeroEl.addEventListener("touchend", (e) => {
+    if (!e.changedTouches || !e.changedTouches.length) return;
+    const dx = e.changedTouches[0].clientX - _edTouchX;
+    if (Math.abs(dx) > 65) {
+      if (dx < 0) playNext();
+      else playPrev();
+    }
+  }, { passive: true });
+}
+
+// Enforce Mobile-Only Editorial OS UI on phones / Android APK
+function enforceMobilePolicy() {
+  if (isMobileOnlyDevice()) {
+    document.body.classList.add("mobile-locked");
+    if (state.mode !== "editorial") {
+      state.mode = "editorial";
+      document.body.setAttribute("data-mode", "editorial");
+      syncAllUI();
+    }
+  } else {
+    document.body.classList.remove("mobile-locked");
+  }
+}
+
+enforceMobilePolicy();
+window.addEventListener("resize", enforceMobilePolicy);
