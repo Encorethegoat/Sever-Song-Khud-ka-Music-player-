@@ -1,3 +1,10 @@
+// Keep media & YouTube IFrame playing seamlessly when minimized / backgrounded
+try {
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+  document.addEventListener("visibilitychange", (e) => { e.stopImmediatePropagation(); }, true);
+} catch (_) {}
+
 const API = window.location.origin.startsWith("http")
   ? window.location.origin
   : "http://127.0.0.1:8000";
@@ -741,6 +748,10 @@ async function handleYtEmbedError() {
         if (d.directUrl) {
           cur.directUrl = d.directUrl;
           cur.fallbackUrl = d.fallbackUrl || "";
+          if (d.thumbnail && d.thumbnail.startsWith("http") && (!cur.thumbnail || cur.thumbnail.includes("/assets/logo.png"))) {
+            cur.thumbnail = d.thumbnail;
+            cur.isLetterboxed = false;
+          }
           playDirectUrl(d.directUrl, token);
           return;
         }
@@ -934,6 +945,11 @@ async function playIndex(idx) {
         if (d.directUrl) {
           track.directUrl = d.directUrl;
           track.fallbackUrl = d.fallbackUrl || "";
+          if (d.thumbnail && d.thumbnail.startsWith("http") && (!track.thumbnail || track.thumbnail.includes("/assets/logo.png") || track.source === "spotify")) {
+            track.thumbnail = d.thumbnail;
+            track.isLetterboxed = false;
+            saveState();
+          }
           playDirectUrl(d.directUrl, token);
           setTimeout(() => {
             if (token === playSessionToken) prebufferUpcoming(idx, token);
@@ -958,9 +974,15 @@ async function playIndex(idx) {
       if (token !== playSessionToken) return;
       if (!r.ok) throw new Error("Match failed");
       const d = await r.json();
+      if (d.thumbnail && d.thumbnail.startsWith("http") && (!track.thumbnail || track.thumbnail.includes("/assets/logo.png") || track.source === "spotify")) {
+        track.thumbnail = d.thumbnail;
+        track.isLetterboxed = (d.source !== "saavn");
+        saveState();
+      }
       if (d.directUrl) {
         track.directUrl = d.directUrl;
         track.fallbackUrl = d.fallbackUrl || "";
+        if (d.language) track.language = d.language;
         playDirectUrl(d.directUrl, token);
         setTimeout(() => {
           if (token === playSessionToken) prebufferUpcoming(idx, token);

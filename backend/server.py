@@ -767,6 +767,125 @@ def _extract_web_playlists(node: Any, out: List[Dict[str, Any]], limit: int = 12
             _extract_web_playlists(item, out, limit)
 
 
+
+def _extract_ytm_songs(node: Any, out: List[Dict[str, Any]], limit: int = 14):
+    if node is None or len(out) >= limit:
+        return
+    if isinstance(node, dict):
+        if "musicResponsiveListItemRenderer" in node:
+            item = node["musicResponsiveListItemRenderer"]
+            vid = item.get("playlistItemData", {}).get("videoId")
+            if not vid:
+                vid = (
+                    item.get("overlay", {})
+                    .get("musicItemThumbnailOverlayRenderer", {})
+                    .get("content", {})
+                    .get("musicPlayButtonRenderer", {})
+                    .get("playNavigationEndpoint", {})
+                    .get("watchEndpoint", {})
+                    .get("videoId")
+                )
+            if not vid:
+                # Fallback: check flexColumns[0] navigationEndpoint
+                cols0 = item.get("flexColumns") or []
+                if cols0:
+                    r0 = cols0[0].get("musicResponsiveListItemFlexColumnRenderer", {}).get("text", {}).get("runs", [])
+                    if r0:
+                        vid = r0[0].get("navigationEndpoint", {}).get("watchEndpoint", {}).get("videoId")
+            if vid:
+                cols = item.get("flexColumns") or []
+                title = "Untitled"
+                artist = "Unknown Artist"
+                dur_str = "--:--"
+                if len(cols) > 0:
+                    runs = cols[0].get("musicResponsiveListItemFlexColumnRenderer", {}).get("text", {}).get("runs", [])
+                    if runs:
+                        title = runs[0].get("text", "Untitled")
+                if len(cols) > 1:
+                    runs = cols[1].get("musicResponsiveListItemFlexColumnRenderer", {}).get("text", {}).get("runs", [])
+                    # Runs look like: ["Song", " • ", "Artist Name", " • ", "Album", " • ", "3:42"]
+                    parts = [r.get("text", "").strip() for r in runs if r.get("text", "").strip() not in ("", "•", "·")]
+                    # Extract duration from last part if it looks like M:SS
+                    if parts and re.match(r"^\d{1,2}:\d{2}(?::\d{2})?$", parts[-1]):
+                        dur_str = parts.pop()
+                    # Drop leading "Song" / "Video" / "Single" label
+                    if parts and parts[0].lower() in ("song", "video", "single", "ep"):
+                        parts.pop(0)
+                    # Collect artist names (skip view counts like "12M plays")
+                    artist_parts = [p for p in parts[:2] if not re.search(r"\b(plays?|views?)\b", p, re.I)]
+                    if artist_parts:
+                        artist = artist_parts[0]
+                thumbs = (
+                    item.get("thumbnail", {})
+                    .get("musicThumbnailRenderer", {})
+                    .get("thumbnail", {})
+                    .get("thumbnails", [])
+                )
+                thumb = thumbs[-1].get("url", "") if thumbs else ""
+                if thumb and "lh3.googleusercontent.com" in thumb:
+                    thumb = thumb.split("=")[0] + "=w544-h544-l90-rj"
+                elif not thumb:
+                    thumb = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+                dur_sec = _parse_dur_sec(dur_str)
+                out.append({
+                    "videoId": vid,
+                    "title": title,
+                    "artist": artist.replace(" - Topic", ""),
+                    "duration": dur_str,
+                    "durationSec": dur_sec,
+                    "thumbnail": thumb,
+                    "isLetterboxed": "i.ytimg.com" in thumb,
+                    "source": "ytmusic",
+                })
+            return
+        for val in node.values():
+            if len(out) >= limit:
+                break
+            _extract_ytm_songs(val, out, limit)
+    elif isinstance(node, list):
+        for item in node:
+            if len(out) >= limit:
+                break
+            _extract_ytm_songs(item, out, limit)
+
+
+async def _search_ytm_songs(query: str, limit: int = 14) -> List[Dict[str, Any]]:
+    """Query YouTube Music specifically with the SONGS filter so searches like
+    'stress relief' return the actual studio song instead of 3-hour meditation videos."""
+    payload = {
+        "query": query,
+        "params": "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D",
+        "context": {
+            "client": {
+                "clientName": "WEB_REMIX",
+                "clientVersion": "1.20261201.01.00",
+                "hl": "en",
+                "gl": "US",
+            }
+        },
+    }
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Content-Type": "application/json",
+        "Origin": "https://music.youtube.com",
+        "Referer": "https://music.youtube.com/",
+    }
+    tracks: List[Dict[str, Any]] = []
+    try:
+        client = _get_client()
+        resp = await client.post(
+            "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
+            json=payload,
+            headers=headers,
+            timeout=7.0,
+        )
+        if resp.status_code == 200:
+            _extract_ytm_songs(resp.json(), tracks, limit)
+    except Exception:
+        pass
+    return tracks
+
+
 async def _search_innertube(query: str, limit: int = 16) -> List[Dict[str, Any]]:
     payload = {
         "query": query,
@@ -1212,6 +1331,27 @@ async def _import_spotify_url(raw_url: str) -> Dict[str, Any]:
     if not tracks:
         raise HTTPException(status_code=404, detail="No tracks found in this Spotify link (check if the playlist is public).")
 
+    # Concurrently fetch each song's real cover art via Spotify oEmbed (first 24 tracks)
+    if kind != "track":
+        async def _hydrate_sp_art(tr: Dict[str, Any]):
+            tid = str(tr.get("videoId") or "").removeprefix("sp_")
+            if not tid or "_" in tid:
+                return
+            try:
+                r_oe = await client.get(
+                    "https://open.spotify.com/oembed",
+                    params={"url": f"https://open.spotify.com/track/{tid}"},
+                    timeout=3.5,
+                )
+                if r_oe.status_code == 200:
+                    art = r_oe.json().get("thumbnail_url")
+                    if art:
+                        tr["thumbnail"] = art
+            except Exception:
+                pass
+
+        await asyncio.gather(*[_hydrate_sp_art(t) for t in tracks[:24]], return_exceptions=True)
+
     return {
         "id": f"imp_sp_{sp_id}",
         "name": pl_name,
@@ -1291,7 +1431,9 @@ async def _resolve_single_sp(video_id: str, title: str, artist: str) -> Optional
     if video_id in SP_MATCH_CACHE:
         return SP_MATCH_CACHE[video_id]
     clean_t, clean_a = _clean_lyrics_query(title, artist)
-    matches = await _search_innertube(f"{clean_t} {clean_a} lyrics audio".strip(), 8)
+    matches = await _search_ytm_songs(f"{clean_t} {clean_a}".strip(), 6)
+    if not matches:
+        matches = await _search_innertube(f"{clean_t} {clean_a} official audio".strip(), 8)
     if not matches:
         matches = await _search_innertube(f"{clean_t} {clean_a}".strip(), 6)
     if not matches:
@@ -1309,7 +1451,7 @@ async def _resolve_single_sp(video_id: str, title: str, artist: str) -> Optional
 async def health():
     return {
         "status": "ok",
-        "engine": "squadbeats-v8-strict-match+autoplay+playlist-fix",
+        "engine": "squadbeats-v9-ytm-songs-search+background-play+real-art",
         "http2": HTTP2_ENABLED,
         "cached_matches": len(SP_MATCH_CACHE),
     }
@@ -1354,60 +1496,109 @@ async def proxy_img(url: str = Query(...)):
 
 @app.get("/api/search")
 async def search(q: str = Query(..., min_length=1)):
-    key = q.strip().lower()
+    clean_q = q.strip()
+    key = clean_q.lower()
     now = time.time()
     cached = SEARCH_CACHE.get(key)
     if cached and (now - cached[1]) < SEARCH_TTL:
         return {"query": q, "tracks": cached[0]}
 
-    saavn_res, yt_res = await asyncio.gather(
-        _search_saavn(q.strip(), 8),
-        _search_innertube(q.strip(), 12),
+    ytm_res, saavn_res = await asyncio.gather(
+        _search_ytm_songs(clean_q, 14),
+        _search_saavn(clean_q, 10),
         return_exceptions=True,
     )
+    ytm_tracks = ytm_res if isinstance(ytm_res, list) else []
     saavn_tracks = saavn_res if isinstance(saavn_res, list) else []
-    yt_tracks = yt_res if isinstance(yt_res, list) else []
 
-    # Score JioSaavn results against query tokens so irrelevant Hindi/Punjabi collisions
-    # never crowd out English/exact query matches
-    q_tokens = _norm_tokens(q)
-    strong_saavn: List[Dict[str, Any]] = []
-    weak_saavn: List[Dict[str, Any]] = []
+    # Fallback to regular YouTube only if YTM + Saavn together returned very few tracks
+    yt_tracks: List[Dict[str, Any]] = []
+    if len(ytm_tracks) + len(saavn_tracks) < 5:
+        yt_tracks = await _search_innertube(f"{clean_q} song", 10)
+
+    allow_long = bool(re.search(r"\b(hour|mix|podcast|full\s*album|mashup|set|concert|meditation|sleep)\b", clean_q, re.I))
+    q_tokens = _norm_tokens(clean_q)
+
+    def _rank_score(t: Dict[str, Any], source_bonus: float) -> float:
+        title_raw = str(t.get("title") or "")
+        artist_raw = str(t.get("artist") or "")
+        dur = int(t.get("durationSec") or 180)
+        # Penalize 15+ min meditation/rain/compilation uploads unless explicitly requested
+        if not allow_long and dur > 900:
+            return -10.0
+        t_toks = _norm_tokens(title_raw)
+        a_toks = _norm_tokens(artist_raw)
+        all_toks = t_toks | a_toks
+        overlap = (len(q_tokens & all_toks) / max(1, len(q_tokens))) if q_tokens else 0.5
+        exact_title = 1.2 if clean_q.lower() == title_raw.lower().strip() else (0.55 if clean_q.lower() in title_raw.lower() else 0.0)
+        exact_artist = 0.65 if clean_q.lower() in artist_raw.lower() else 0.0
+        ver_penalty = -1.2 if _has_unexpected_version(clean_q, title_raw) else 0.0
+        return (overlap * 2.2) + exact_title + exact_artist + source_bonus + ver_penalty
+
+    # Attach JioSaavn 320kbps directUrl onto matching YTM official songs when it strictly matches!
+    used_saavn_ids = set()
+    for yt_t in ytm_tracks:
+        yt_title = yt_t.get("title", "")
+        yt_artist = yt_t.get("artist", "")
+        yt_dur = int(yt_t.get("durationSec") or 0)
+        t_toks = _norm_tokens(yt_title)
+        a_toks = _norm_tokens(yt_artist)
+        for js_t in saavn_tracks:
+            if js_t["videoId"] in used_saavn_ids:
+                continue
+            if _has_unexpected_version(yt_title, js_t.get("title", "")):
+                continue
+            c_toks = _norm_tokens(js_t.get("title", ""))
+            if not t_toks or not c_toks:
+                continue
+            recall = len(t_toks & c_toks) / len(t_toks)
+            if recall < 0.75:
+                continue
+            a_sc = _artist_matches(a_toks, yt_artist, js_t.get("artist", ""), js_t.get("title", ""))
+            if a_toks and a_sc < 0.45:
+                continue
+            if yt_dur > 30 and int(js_t.get("durationSec") or 0) > 0 and abs(yt_dur - int(js_t["durationSec"])) > 45:
+                continue
+            yt_t["directUrl"] = js_t["directUrl"]
+            yt_t["fallbackUrl"] = js_t.get("fallbackUrl", "")
+            yt_t["language"] = js_t.get("language", "")
+            used_saavn_ids.add(js_t["videoId"])
+            break
+
+    scored: List[Tuple[float, Dict[str, Any]]] = []
+    for t in ytm_tracks:
+        sc = _rank_score(t, 0.45)
+        if sc > -5.0:
+            scored.append((sc, t))
     for t in saavn_tracks:
-        cand_tokens = _norm_tokens(f"{t.get('title', '')} {t.get('artist', '')}")
-        overlap = (len(q_tokens & cand_tokens) / max(1, len(q_tokens))) if q_tokens else 0.5
-        if overlap >= 0.5 and not _has_unexpected_version(q, t.get("title", "")):
-            strong_saavn.append(t)
-        elif overlap >= 0.25:
-            weak_saavn.append(t)
+        if t["videoId"] in used_saavn_ids:
+            continue
+        sc = _rank_score(t, 0.35)
+        if sc >= 0.9:
+            scored.append((sc, t))
+    for t in yt_tracks:
+        sc = _rank_score(t, 0.0)
+        if sc > -5.0:
+            scored.append((sc, t))
+
+    scored.sort(key=lambda pair: pair[0], reverse=True)
 
     merged: List[Dict[str, Any]] = []
     seen_keys = set()
-    for t in strong_saavn:
-        k = f"{t.get('title', '').lower().strip()}|{t.get('artist', '').lower().split(',')[0].strip()}"
-        if k not in seen_keys:
-            seen_keys.add(k)
-            merged.append(t)
-    for t in yt_tracks:
+    for _, t in scored:
         ct, ca = _clean_lyrics_query(t.get("title", ""), t.get("artist", ""))
-        k = f"{ct.lower().strip()}|{ca.lower().strip()}"
-        if k in seen_keys and len(merged) >= 6:
+        k = f"{re.sub(r'[^a-z0-9]', '', ct.lower())[:26]}|{re.sub(r'[^a-z0-9]', '', ca.lower())[:16]}"
+        if k in seen_keys:
             continue
         seen_keys.add(k)
         merged.append(t)
-    for t in weak_saavn:
         if len(merged) >= 18:
             break
-        k = f"{t.get('title', '').lower().strip()}|{t.get('artist', '').lower().split(',')[0].strip()}"
-        if k not in seen_keys:
-            seen_keys.add(k)
-            merged.append(t)
 
-    tracks = merged[:18]
-    if tracks:
-        SEARCH_CACHE[key] = (tracks, now)
+    if merged:
+        SEARCH_CACHE[key] = (merged, now)
         _schedule_disk_save()
-    return {"query": q, "tracks": tracks}
+    return {"query": q, "tracks": merged}
 
 
 @app.get("/api/albums")
@@ -1527,13 +1718,20 @@ async def resolve_id(
     if videoId.startswith("sp_") and title:
         direct = await _find_direct_saavn_match(title, artist, duration)
         if direct and direct.get("directUrl"):
-            return {"videoId": direct["videoId"], "directUrl": direct["directUrl"], "fallbackUrl": direct.get("fallbackUrl", ""), "source": "saavn"}
+            return {
+                "videoId": direct["videoId"],
+                "directUrl": direct["directUrl"],
+                "fallbackUrl": direct.get("fallbackUrl", ""),
+                "thumbnail": direct.get("thumbnail", ""),
+                "language": direct.get("language", ""),
+                "source": "saavn",
+            }
 
-    # 2. Fallback to verified YouTube videoId
+    # 2. Fallback to verified YouTube Music / YouTube videoId
     resolved = await _resolve_single_sp(videoId, title, artist)
     if not resolved:
         raise HTTPException(status_code=404, detail="No playable match found")
-    return {"videoId": resolved}
+    return {"videoId": resolved, "thumbnail": f"https://i.ytimg.com/vi/{resolved}/hqdefault.jpg", "source": "youtube"}
 
 
 @app.post("/api/resolve-batch")
@@ -1571,15 +1769,29 @@ async def find_alt_video(
     for bad_id in excluded:
         EMBED_CACHE[bad_id] = (False, now)
 
+    target_t = _norm_tokens(clean_t)
     queries = [
-        f"{clean_t} {clean_a} lyrics".strip(),
-        f"{clean_t} {clean_a} audio".strip(),
+        f"{clean_t} {clean_a} official audio".strip(),
         f"{clean_t} {clean_a} topic".strip(),
-        f"{clean_t} lyrics".strip(),
+        f"{clean_t} {clean_a} lyrics".strip(),
+        f"{clean_t} {clean_a}".strip(),
     ]
     for q in queries:
         matches = await _search_innertube(q, 10)
-        candidates = [m for m in matches if m.get("videoId") and m["videoId"] not in excluded]
+        candidates = []
+        for m in matches:
+            vid = m.get("videoId")
+            if not vid or vid in excluded:
+                continue
+            m_title = m.get("title", "")
+            if _has_unexpected_version(title, m_title):
+                continue
+            if int(m.get("durationSec") or 180) > 720:
+                continue
+            c_toks = _norm_tokens(m_title)
+            if target_t and c_toks and (len(target_t & c_toks) / len(target_t)) < 0.5:
+                continue
+            candidates.append(m)
         if not candidates:
             continue
         picked = await _pick_embeddable(candidates, max_check=5)
