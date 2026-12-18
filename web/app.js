@@ -906,7 +906,12 @@ async function playIndex(idx) {
   const track = state.queue[idx];
   const token = ++playSessionToken;
 
-  state.history = state.history.filter(h => h.videoId !== track.videoId);
+  const _tkKey = `${cleanTitle(track.title, track.artist).toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 26)}|${(track.artist || "").toLowerCase().split(",")[0].replace(/[^a-z0-9]/g, "").slice(0, 16)}`;
+  state.history = state.history.filter(h => {
+    if (h.videoId === track.videoId) return false;
+    const hk = `${cleanTitle(h.title, h.artist).toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 26)}|${(h.artist || "").toLowerCase().split(",")[0].replace(/[^a-z0-9]/g, "").slice(0, 16)}`;
+    return hk !== _tkKey;
+  });
   state.history.unshift(track);
   saveState();
 
@@ -1212,9 +1217,9 @@ function syncAllUI() {
   document.getElementById("expandQueueBtn").textContent = state.expandedQueue ? "Show less" : "See all";
   state.queue.slice(0, upCount).forEach((t, i) => {
     const c = document.createElement("div");
-    c.className = "mini-feature-card";
+    c.className = "mini-feature-card" + (cur && t.videoId === cur.videoId ? " active-playing" : "");
     c.innerHTML = `
-      <img class="${t.isLetterboxed !== false ? 'crop-yt' : ''}" src="${t.thumbnail || '/assets/logo.png'}" alt="" />
+      <img data-vid="${escapeHtml(t.videoId)}" referrerpolicy="no-referrer" class="${t.isLetterboxed !== false ? 'crop-yt' : ''}" src="${t.thumbnail || '/assets/logo.png'}" alt="" />
       <div class="mini-feature-overlay">
         <div style="min-width:0; flex:1;">
           <div style="font-family:var(--font-display); font-size:0.82rem; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(cleanTitle(t.title, t.artist))}</div>
@@ -1231,10 +1236,10 @@ function syncAllUI() {
   cont.innerHTML = "";
   (state.history.length ? state.history : state.queue).slice(0, 6).forEach((t, i) => {
     const r = document.createElement("div");
-    r.className = "continue-row";
+    r.className = "continue-row" + (cur && t.videoId === cur.videoId ? " active-playing" : "");
     r.innerHTML = `
       <div class="thumb-wrap">
-        <img class="${t.isLetterboxed !== false ? 'crop-yt' : ''}" src="${t.thumbnail || '/assets/logo.png'}" alt="" />
+        <img data-vid="${escapeHtml(t.videoId)}" referrerpolicy="no-referrer" class="${t.isLetterboxed !== false ? 'crop-yt' : ''}" src="${t.thumbnail || '/assets/logo.png'}" alt="" />
       </div>
       <div style="flex:1; min-width:0;">
         <div style="font-family:var(--font-display); font-size:0.8rem; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(cleanTitle(t.title, t.artist))}</div>
@@ -1321,13 +1326,13 @@ function syncAllUI() {
     } else {
       list.slice(0, maxCards).forEach((t, i) => {
         const card = document.createElement("div");
-        card.className = "poster-card";
+        card.className = "poster-card" + (cur && t.videoId === cur.videoId ? " active-playing" : "");
         card.innerHTML = `
           <div class="card-quick-actions">
             <button class="card-mini-btn card-dl-btn" title="Download 320kbps">⬇</button>
             <button class="card-mini-btn card-like-btn" title="Save">${isLiked(t.videoId) ? "♥" : "♡"}</button>
           </div>
-          <img loading="lazy" class="${t.isLetterboxed !== false ? 'crop-yt' : ''}" src="${t.thumbnail || '/assets/logo.png'}" alt="" />
+          <img loading="lazy" data-vid="${escapeHtml(t.videoId)}" referrerpolicy="no-referrer" class="${t.isLetterboxed !== false ? 'crop-yt' : ''}" src="${t.thumbnail || '/assets/logo.png'}" alt="" />
           <div class="poster-overlay">
             <div class="poster-title">${escapeHtml(cleanTitle(t.title, t.artist))}</div>
             <div class="poster-sub">${escapeHtml(t.artist)}</div>
@@ -1828,7 +1833,7 @@ function renderEditorialHero() {
     list.slice(0, 14).forEach((t, i) => {
       const box = document.createElement("div");
       box.className = "ed-mosaic-item" + (i === state.currentIndex ? " active" : "");
-      box.innerHTML = `<img loading="lazy" class="${t.isLetterboxed !== false ? 'crop-yt' : ''}" src="${t.thumbnail || '/assets/logo.png'}" alt="" />`;
+      box.innerHTML = `<img loading="lazy" data-vid="${escapeHtml(t.videoId)}" referrerpolicy="no-referrer" class="${t.isLetterboxed !== false ? 'crop-yt' : ''}" src="${t.thumbnail || '/assets/logo.png'}" alt="" />`;
       box.onclick = () => playQueue(list, i);
       mosaic.appendChild(box);
     });
@@ -1856,7 +1861,7 @@ function renderEditorialStack() {
         <div class="ed-stack-sub">${escapeHtml(t.artist)} • ${escapeHtml(t.duration || "--:--")}</div>
       </div>
       <div class="ed-stack-thumb">
-        <img loading="lazy" class="${t.isLetterboxed !== false ? 'crop-yt' : ''}" src="${t.thumbnail || '/assets/logo.png'}" alt="" />
+        <img loading="lazy" data-vid="${escapeHtml(t.videoId)}" referrerpolicy="no-referrer" class="${t.isLetterboxed !== false ? 'crop-yt' : ''}" src="${t.thumbnail || '/assets/logo.png'}" alt="" />
       </div>
     `;
     card.onclick = () => {
@@ -2399,3 +2404,63 @@ renderEditorialDirectory = function () {
 };
 
 syncAutoplayButtons();
+
+
+// ==================================================================
+// V11 BULLETPROOF IMAGE FALLBACK & STALE HISTORY CLEANER
+// Guarantees ZERO broken image icons anywhere in the app
+// ==================================================================
+document.addEventListener("error", (ev) => {
+  const img = ev.target;
+  if (!img || img.tagName !== "IMG") return;
+  const stage = Number(img.dataset.errStage || "0");
+  const origSrc = img.dataset.origSrc || img.getAttribute("src") || "";
+  if (!img.dataset.origSrc) img.dataset.origSrc = origSrc;
+
+  // Stage 0 -> 1: Try server-side /api/proxy-img for remote artwork URLs
+  if (stage === 0 && origSrc.startsWith("http") && !origSrc.includes("/api/proxy-img")) {
+    img.dataset.errStage = "1";
+    img.src = `${API}/api/proxy-img?url=${encodeURIComponent(origSrc)}`;
+    return;
+  }
+
+  // Stage 1 -> 2: Try standard YouTube hqdefault thumbnail if 11-char YT ID is present
+  const vid = img.dataset.vid || "";
+  if (stage <= 1 && vid.length === 11 && !vid.startsWith("sp_") && !vid.startsWith("js_") && !vid.startsWith("local_")) {
+    img.dataset.errStage = "2";
+    img.classList.add("crop-yt");
+    img.src = `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+    return;
+  }
+
+  // Stage 2 -> 3: Final guaranteed local fallback logo
+  if (stage < 3) {
+    img.dataset.errStage = "3";
+    img.classList.remove("crop-yt");
+    img.src = "/assets/logo.png";
+  }
+}, true);
+
+// Clean duplicate tracks & corrupted lh3 URLs from saved history on v11 boot
+(function cleanStaleHistoryV11() {
+  if (!Array.isArray(state.history) || !state.history.length) return;
+  const seen = new Set();
+  const cleaned = [];
+  for (const h of state.history) {
+    if (!h || !h.title) continue;
+    const key = `${cleanTitle(h.title, h.artist).toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 26)}|${(h.artist || "").toLowerCase().split(",")[0].replace(/[^a-z0-9]/g, "").slice(0, 16)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    // Repair any corrupted lh3 URL from older builds by resetting to YT thumb if 11-char ID
+    if (h.thumbnail && h.thumbnail.includes("lh3.googleusercontent.com") && h.videoId && h.videoId.length === 11) {
+      h.thumbnail = `https://i.ytimg.com/vi/${h.videoId}/hqdefault.jpg`;
+      h.isLetterboxed = true;
+    }
+    cleaned.push(h);
+  }
+  if (cleaned.length !== state.history.length) {
+    state.history = cleaned;
+    saveState();
+    syncAllUI();
+  }
+})();

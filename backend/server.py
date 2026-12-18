@@ -61,11 +61,16 @@ _HTTP_CLIENT: Optional[httpx.AsyncClient] = None
 _SAVE_TASK: Optional[asyncio.Task] = None
 
 
+CACHE_SCHEMA_VER = 11
+
+
 def _load_disk_cache() -> None:
     if not META_CACHE_FILE.is_file():
         return
     try:
         data = json.loads(META_CACHE_FILE.read_text(encoding="utf-8"))
+        if int(data.get("ver") or 0) != CACHE_SCHEMA_VER:
+            return
         sp = data.get("sp_matches") or {}
         if isinstance(sp, dict):
             SP_MATCH_CACHE.update({str(k): str(v) for k, v in sp.items()})
@@ -93,6 +98,7 @@ def _write_disk_cache_sync() -> None:
             reverse=True,
         )[:120]
         payload = {
+            "ver": CACHE_SCHEMA_VER,
             "sp_matches": dict(list(SP_MATCH_CACHE.items())[-2000:]),
             "searches": {k: {"tracks": v[0], "ts": v[1]} for k, v in recent_searches},
         }
@@ -161,6 +167,17 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+
+def _upgrade_google_thumb(url: str) -> str:
+    if not url:
+        return ""
+    if "lh3.googleusercontent.com" in url or "yt3.ggpht.com" in url:
+        # Only replace standard size suffix (=w120-h120-l90-rj); never corrupt signed URLs
+        upgraded = re.sub(r"=w\d+-h\d+[^&]*$", "=w544-h544-l90-rj", url)
+        return upgraded
+    return url
 
 
 def _parse_dur_sec(dur_str: str) -> int:
@@ -564,7 +581,7 @@ async def _find_direct_saavn_match(
 
         # 2. Strict artist verification whenever we know the artist
         a_score = _artist_matches(target_a, clean_a, cand_artist_raw, cand_title_raw)
-        if target_a and a_score < 0.35:
+        if target_a and a_score < 0.55:
             continue
 
         # 3. Language guard: if searching a non-Indic artist/title and JioSaavn returned an Indic track
@@ -592,7 +609,7 @@ async def _find_direct_saavn_match(
             best_item = item
 
     # High confidence threshold so wrong songs NEVER hijack playback
-    if best_item and best_score >= 1.85:
+    if best_item and best_score >= 2.05:
         return best_item
     return None
 
@@ -709,7 +726,7 @@ def _extract_ytm_albums(node: Any, out: List[Dict[str, Any]], limit: int = 12):
                 )
                 thumb = thumbs[-1].get("url", "") if thumbs else ""
                 if thumb and "lh3.googleusercontent.com" in thumb:
-                    thumb = thumb.split("=")[0] + "=w544-h544-l90-rj"
+                    thumb = _upgrade_google_thumb(thumb)
                 parts = [p.strip() for p in subtitle.split("•") if p.strip()]
                 artist = parts[1] if len(parts) > 1 else (parts[0] if parts else "Artist")
                 year = parts[2] if len(parts) > 2 else ""
@@ -823,7 +840,7 @@ def _extract_ytm_songs(node: Any, out: List[Dict[str, Any]], limit: int = 14):
                 )
                 thumb = thumbs[-1].get("url", "") if thumbs else ""
                 if thumb and "lh3.googleusercontent.com" in thumb:
-                    thumb = thumb.split("=")[0] + "=w544-h544-l90-rj"
+                    thumb = _upgrade_google_thumb(thumb)
                 elif not thumb:
                     thumb = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
                 dur_sec = _parse_dur_sec(dur_str)
@@ -1134,7 +1151,7 @@ async def _fetch_album_detail(album_id: str) -> Dict[str, Any]:
             if thumbs:
                 thumb = thumbs[-1].get("url", "")
                 if "lh3.googleusercontent.com" in thumb:
-                    thumb = thumb.split("=")[0] + "=w544-h544-l90-rj"
+                    thumb = _upgrade_google_thumb(thumb)
 
             _extract_ytm_album_tracks(data, tracks, artist, thumb)
     except Exception:
@@ -1451,7 +1468,7 @@ async def _resolve_single_sp(video_id: str, title: str, artist: str) -> Optional
 async def health():
     return {
         "status": "ok",
-        "engine": "squadbeats-v10-universal-4tier-audio",
+        "engine": "squadbeats-v11-original-first+zero-broken-images",
         "http2": HTTP2_ENABLED,
         "cached_matches": len(SP_MATCH_CACHE),
     }
@@ -1536,7 +1553,8 @@ async def search(q: str = Query(..., min_length=1)):
         ver_penalty = -1.2 if _has_unexpected_version(clean_q, title_raw) else 0.0
         return (overlap * 2.2) + exact_title + exact_artist + source_bonus + ver_penalty
 
-    # Attach JioSaavn 320kbps directUrl onto matching YTM official songs when it strictly matches!
+    # Deduplicate overlapping JioSaavn cards ONLY when title+artist+duration match strictly,
+    # without hijacking YTM's original videoId stream!
     used_saavn_ids = set()
     for yt_t in ytm_tracks:
         yt_title = yt_t.get("title", "")
@@ -1552,33 +1570,33 @@ async def search(q: str = Query(..., min_length=1)):
             c_toks = _norm_tokens(js_t.get("title", ""))
             if not t_toks or not c_toks:
                 continue
-            recall = len(t_toks & c_toks) / len(t_toks)
-            if recall < 0.75:
+            if (len(t_toks & c_toks) / len(t_toks)) < 0.80:
                 continue
             a_sc = _artist_matches(a_toks, yt_artist, js_t.get("artist", ""), js_t.get("title", ""))
-            if a_toks and a_sc < 0.45:
+            if a_toks and a_sc < 0.65:
                 continue
-            if yt_dur > 30 and int(js_t.get("durationSec") or 0) > 0 and abs(yt_dur - int(js_t["durationSec"])) > 45:
+            if yt_dur > 30 and int(js_t.get("durationSec") or 0) > 0 and abs(yt_dur - int(js_t["durationSec"])) > 18:
                 continue
-            yt_t["directUrl"] = js_t["directUrl"]
-            yt_t["fallbackUrl"] = js_t.get("fallbackUrl", "")
-            yt_t["language"] = js_t.get("language", "")
             used_saavn_ids.add(js_t["videoId"])
             break
 
     scored: List[Tuple[float, Dict[str, Any]]] = []
-    for t in ytm_tracks:
-        sc = _rank_score(t, 0.45)
+    # Preserve YouTube Music's own popularity order (idx 0 = most famous original!)
+    for idx, t in enumerate(ytm_tracks):
+        pos_bonus = max(0.0, (14 - idx) * 0.14)
+        sc = _rank_score(t, 0.75 + pos_bonus)
         if sc > -5.0:
             scored.append((sc, t))
-    for t in saavn_tracks:
+    for idx, t in enumerate(saavn_tracks):
         if t["videoId"] in used_saavn_ids:
             continue
-        sc = _rank_score(t, 0.35)
-        if sc >= 0.9:
+        pos_bonus = max(0.0, (10 - idx) * 0.08)
+        sc = _rank_score(t, 0.25 + pos_bonus)
+        if sc >= 1.15:
             scored.append((sc, t))
-    for t in yt_tracks:
-        sc = _rank_score(t, 0.0)
+    for idx, t in enumerate(yt_tracks):
+        pos_bonus = max(0.0, (10 - idx) * 0.06)
+        sc = _rank_score(t, pos_bonus)
         if sc > -5.0:
             scored.append((sc, t))
 
@@ -2573,45 +2591,45 @@ async def _find_soundcloud_match(
 
 @app.get("/api/yt-stream/{video_id}")
 async def proxy_yt_stream(video_id: str, request: Request):
-    """Stream direct YouTube audio with Range seeking support (immune to YouTube IFrame Error 150)."""
-    resolved = await _resolve_yt_direct_audio(video_id)
-    if not resolved:
-        raise HTTPException(status_code=404, detail="Direct YouTube stream unavailable")
-
-    stream_url, mime, base_hdrs = resolved
-    headers = dict(base_hdrs)
-    if "range" in request.headers:
-        headers["Range"] = request.headers["range"]
-
+    """Stream direct YouTube audio with Range seeking & automatic 1-time refresh on expired CDN URLs."""
     client = _get_client()
-    try:
-        req = client.build_request("GET", stream_url, headers=headers)
-        upstream = await client.send(req, stream=True)
-        ct = upstream.headers.get("content-type", mime)
-        if upstream.status_code < 400 and "mpegurl" not in ct.lower():
-            resp_headers = {"Accept-Ranges": "bytes", "Cache-Control": "no-store"}
-            for k in ("content-length", "content-range"):
-                if k in upstream.headers:
-                    resp_headers[k.title()] = upstream.headers[k]
+    for attempt in range(2):
+        resolved = await _resolve_yt_direct_audio(video_id)
+        if not resolved:
+            break
+        stream_url, mime, base_hdrs = resolved
+        headers = dict(base_hdrs)
+        if "range" in request.headers:
+            headers["Range"] = request.headers["range"]
+        try:
+            req = client.build_request("GET", stream_url, headers=headers)
+            upstream = await client.send(req, stream=True)
+            ct = upstream.headers.get("content-type", mime)
+            if upstream.status_code < 400 and "mpegurl" not in ct.lower():
+                resp_headers = {"Accept-Ranges": "bytes", "Cache-Control": "no-store"}
+                for k in ("content-length", "content-range"):
+                    if k in upstream.headers:
+                        resp_headers[k.title()] = upstream.headers[k]
 
-            async def _iter():
-                try:
-                    async for chunk in upstream.aiter_bytes(chunk_size=65536):
-                        yield chunk
-                finally:
-                    await upstream.aclose()
+                async def _iter():
+                    try:
+                        async for chunk in upstream.aiter_bytes(chunk_size=65536):
+                            yield chunk
+                    finally:
+                        await upstream.aclose()
 
-            return StreamingResponse(
-                _iter(),
-                status_code=upstream.status_code,
-                media_type=ct,
-                headers=resp_headers,
-            )
-        await upstream.aclose()
-    except Exception:
-        pass
+                return StreamingResponse(
+                    _iter(),
+                    status_code=upstream.status_code,
+                    media_type=ct,
+                    headers=resp_headers,
+                )
+            await upstream.aclose()
+        except Exception:
+            pass
+        # Expired or rejected URL -> evict cache and re-resolve once
+        YT_STREAM_CACHE.pop(video_id, None)
 
-    YT_STREAM_CACHE.pop(video_id, None)
     raise HTTPException(status_code=502, detail="Upstream audio stream failed")
 
 
@@ -2635,53 +2653,32 @@ async def resolve_universal_stream(
     duration: Optional[int] = Query(None),
     skipSaavn: bool = Query(False),
 ):
-    """Unified multi-source resolver: JioSaavn 320k -> Direct YT InnerTube/Piped -> SoundCloud MP3 -> IFrame."""
+    """Original-First 4-Tier Resolver:
+    - For an 11-char YouTube/YTM track: plays THAT EXACT videoId directly via InnerTube/Piped first
+      so you NEVER get a different version or wrong artist!
+    - Falls back to strict JioSaavn (artist+title+duration verified) -> strict SoundCloud -> IFrame.
+    """
     vid = videoId.strip()
+    is_yt_id = (len(vid) == 11 and not vid.startswith(("sp_", "js_", "local_")))
     is_yt_edit = bool(re.search(
         r"\b(slowed|reverb|remix|mashup|8d|sped\s*up|cover|live|concert|freestyle|unplugged|karaoke|instrumental|type\s*beat)\b",
         title or "",
         re.I,
     ))
 
-    # Resolve Spotify IDs to a YT ID in parallel with JioSaavn
-    saavn_task = (
-        asyncio.create_task(_find_direct_saavn_match(title, artist, duration))
-        if (title and not skipSaavn and not is_yt_edit)
-        else None
-    )
-    yt_direct_task = (
-        asyncio.create_task(_resolve_yt_direct_audio(vid))
-        if (len(vid) == 11 and not vid.startswith(("sp_", "js_", "local_")))
-        else None
-    )
-
-    # 1. Check JioSaavn 320kbps first (fastest, studio quality)
-    if saavn_task:
-        saavn_res = await saavn_task
-        if saavn_res and saavn_res.get("directUrl"):
-            if yt_direct_task and not yt_direct_task.done():
-                yt_direct_task.cancel()
-            return {
-                "mode": "direct",
-                "directUrl": saavn_res["directUrl"],
-                "fallbackUrl": saavn_res.get("fallbackUrl", ""),
-                "thumbnail": saavn_res.get("thumbnail", ""),
-                "language": saavn_res.get("language", ""),
-                "source": "saavn",
-            }
-
-    # 2. Check Direct YouTube Audio (InnerTube mobile + Piped/Invidious — completely immune to Error 150!)
-    if yt_direct_task:
-        yt_res = await yt_direct_task
+    # 1. If we already have an exact 11-char YouTube/YTM videoId, stream THAT EXACT ORIGINAL TRACK FIRST!
+    if is_yt_id:
+        yt_res = await _resolve_yt_direct_audio(vid)
         if yt_res is not None:
             return {
                 "mode": "direct",
+                "videoId": vid,
                 "directUrl": f"/api/yt-stream/{vid}",
                 "fallbackUrl": "",
                 "source": "yt-direct",
             }
 
-    # 3. For Spotify IDs, resolve YT videoId and try Direct YouTube Audio on it
+    # 2. For Spotify IDs, find the exact official YouTube Music song first & stream it directly
     resolved_yt_id = vid
     if vid.startswith("sp_") and title:
         r_id = await _resolve_single_sp(vid, title, artist)
@@ -2697,7 +2694,20 @@ async def resolve_universal_stream(
                     "source": "yt-direct",
                 }
 
-    # 4. Try SoundCloud Direct Progressive MP3 (huge indie/US rock/hip-hop library!)
+    # 3. Fallback: Strict JioSaavn 320kbps match (high artist + title + duration verification)
+    if title and not skipSaavn and not is_yt_edit:
+        saavn_res = await _find_direct_saavn_match(title, artist, duration)
+        if saavn_res and saavn_res.get("directUrl"):
+            return {
+                "mode": "direct",
+                "directUrl": saavn_res["directUrl"],
+                "fallbackUrl": saavn_res.get("fallbackUrl", ""),
+                "thumbnail": saavn_res.get("thumbnail", ""),
+                "language": saavn_res.get("language", ""),
+                "source": "saavn",
+            }
+
+    # 4. Fallback: Strict SoundCloud Progressive MP3 (indie / underground tracks)
     if title:
         sc_res = await _find_soundcloud_match(title, artist, duration)
         if sc_res and sc_res.get("directUrl"):
@@ -2709,7 +2719,7 @@ async def resolve_universal_stream(
                 "source": "soundcloud",
             }
 
-    # 5. Final fallback: YouTube IFrame
+    # 5. Final fallback: YouTube IFrame on exact videoId
     if resolved_yt_id and len(resolved_yt_id) == 11:
         return {"mode": "iframe", "videoId": resolved_yt_id, "source": "iframe"}
 
