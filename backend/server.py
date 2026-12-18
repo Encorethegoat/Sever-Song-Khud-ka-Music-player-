@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
 import httpx
-from fastapi import Body, FastAPI, HTTPException, Query
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -1451,7 +1451,7 @@ async def _resolve_single_sp(video_id: str, title: str, artist: str) -> Optional
 async def health():
     return {
         "status": "ok",
-        "engine": "squadbeats-v9-ytm-songs-search+background-play+real-art",
+        "engine": "squadbeats-v10-universal-4tier-audio",
         "http2": HTTP2_ENABLED,
         "cached_matches": len(SP_MATCH_CACHE),
     }
@@ -1480,6 +1480,7 @@ async def proxy_img(url: str = Query(...)):
         "scdn.co",
         "spotifycdn.com",
         "saavncdn.com",
+        "sndcdn.com",
     )
     if parsed.scheme not in ("http", "https") or not any(parsed.netloc.endswith(h) for h in allowed_hosts):
         raise HTTPException(status_code=400, detail="Disallowed image host")
@@ -1851,15 +1852,28 @@ async def download_song(
     """Stream a 320kbps studio audio file as a browser/desktop attachment."""
     direct_url = url.strip()
     fallback_url = ""
+    if direct_url.startswith("/api/yt-stream/"):
+        yt_vid = direct_url.removeprefix("/api/yt-stream/").strip()
+        yt_res = await _resolve_yt_direct_audio(yt_vid)
+        if yt_res:
+            direct_url = yt_res[0]
+        else:
+            direct_url = ""
+
     if not direct_url or not direct_url.startswith("http"):
         match = await _find_direct_saavn_match(title, artist)
-        if not match or not match.get("directUrl"):
-            raise HTTPException(
-                status_code=404,
-                detail="Direct download is not available for this track (studio stream not found).",
-            )
-        direct_url = match["directUrl"]
-        fallback_url = match.get("fallbackUrl", "")
+        if match and match.get("directUrl"):
+            direct_url = match["directUrl"]
+            fallback_url = match.get("fallbackUrl", "")
+        else:
+            sc_match = await _find_soundcloud_match(title, artist)
+            if sc_match and sc_match.get("directUrl"):
+                direct_url = sc_match["directUrl"]
+            else:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Direct download is not available for this track.",
+                )
 
     clean_t, clean_a = _clean_lyrics_query(title, artist)
     fname = _safe_filename(f"{clean_t} - {clean_a}" if clean_a else clean_t) + ".m4a"
@@ -2159,6 +2173,547 @@ async def get_autoplay(payload: Dict[str, Any] = Body(default={})):
             break
 
     return {"tracks": out}
+
+
+
+# ------------------------------------------------------------------
+# V10 UNIVERSAL PLAYBACK ENGINE (ZERO ERROR-150 WATERFALL)
+# Tier 1: Direct JioSaavn 320kbps
+# Tier 2: Direct YouTube InnerTube Mobile (ANDROID_VR / IOS) + Piped/Invidious
+# Tier 3: SoundCloud Progressive MP3 (Dynamic client_id, huge indie catalog)
+# Tier 4: YouTube IFrame Fallback
+# ------------------------------------------------------------------
+YT_STREAM_CACHE: Dict[str, Tuple[str, str, Dict[str, str], float]] = {}
+YT_STREAM_TTL = 1200  # 20 minutes
+SC_CLIENT_ID_CACHE: Tuple[str, float] = ("", 0.0)
+SC_MATCH_CACHE: Dict[str, Tuple[Dict[str, Any], float]] = {}
+
+PIPED_INSTANCES = (
+    "https://pipedapi.kavin.rocks",
+    "https://pipedapi.adminforge.de",
+    "https://api.piped.private.coffee",
+)
+INVIDIOUS_INSTANCES = (
+    "https://inv.nadeko.net",
+    "https://invidious.nerdvpn.de",
+)
+
+
+async def _resolve_innertube_audio_single(
+    video_id: str,
+    client_name: str,
+    client_version: str,
+    ua: str,
+) -> Optional[Tuple[str, str, Dict[str, str]]]:
+    client_ctx: Dict[str, Any] = {
+        "clientName": client_name,
+        "clientVersion": client_version,
+        "hl": "en",
+        "gl": "US",
+    }
+    if client_name == "ANDROID_VR":
+        client_ctx.update({
+            "deviceMake": "Oculus",
+            "deviceModel": "Quest 3",
+            "osName": "Android",
+            "osVersion": "12L",
+            "androidSdkVersion": 32,
+        })
+    elif client_name == "IOS":
+        client_ctx.update({
+            "deviceMake": "Apple",
+            "deviceModel": "iPhone16,2",
+            "osName": "iPhone",
+            "osVersion": "18.3.2.22D82",
+        })
+
+    payload = {
+        "videoId": video_id,
+        "contentCheckOk": True,
+        "racyCheckOk": True,
+        "context": {"client": client_ctx},
+    }
+    headers = {
+        "User-Agent": ua,
+        "Content-Type": "application/json",
+        "X-YouTube-Client-Name": "5" if client_name == "IOS" else "28",
+        "X-YouTube-Client-Version": client_version,
+    }
+    try:
+        client = _get_client()
+        resp = await client.post(
+            "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+            json=payload,
+            headers=headers,
+            timeout=5.5,
+        )
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        sd = data.get("streamingData") or {}
+        best_url = ""
+        best_mime = "audio/mp4"
+        best_score = -1
+
+        for fmt in (sd.get("adaptiveFormats") or []) + (sd.get("formats") or []):
+            url = fmt.get("url")
+            if not url or ".m3u8" in url:
+                continue
+            mime = str(fmt.get("mimeType") or "")
+            # Skip surround/incompatible codecs
+            low_m = mime.lower()
+            if any(bad in low_m for bad in ("ec-3", "ac-3", "ac-4", "dtsc", "iamf")):
+                continue
+            bitrate = int(fmt.get("bitrate") or 0)
+            if low_m.startswith("audio/mp4"):
+                score = 3_000_000 + bitrate
+            elif low_m.startswith("audio/webm"):
+                score = 2_500_000 + bitrate
+            elif low_m.startswith("audio/"):
+                score = 1_800_000 + bitrate
+            elif low_m.startswith("video/mp4"):
+                score = 500_000 + bitrate
+            else:
+                continue
+            if score > best_score:
+                best_score = score
+                best_url = url
+                best_mime = mime.split(";")[0] or "audio/mp4"
+
+        if best_url:
+            return best_url, best_mime, {"User-Agent": ua}
+    except Exception:
+        return None
+    return None
+
+
+async def _resolve_piped_single(base: str, video_id: str) -> Optional[Tuple[str, str, Dict[str, str]]]:
+    try:
+        client = _get_client()
+        r = await client.get(
+            f"{base}/streams/{video_id}",
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=4.5,
+        )
+        if r.status_code != 200:
+            return None
+        streams = r.json().get("audioStreams") or []
+        best_url = ""
+        best_mime = "audio/mp4"
+        best_score = -1
+        for s in streams:
+            u = s.get("url")
+            if not u or ".m3u8" in u:
+                continue
+            m = str(s.get("mimeType") or "audio/mp4").lower()
+            br = int(s.get("bitrate") or 0)
+            score = (3_000_000 if "mp4" in m else 2_500_000) + br
+            if score > best_score:
+                best_score = score
+                best_url = u
+                best_mime = m.split(";")[0]
+        if best_url:
+            return best_url, best_mime, {"User-Agent": "Mozilla/5.0"}
+    except Exception:
+        return None
+    return None
+
+
+async def _resolve_invidious_single(base: str, video_id: str) -> Optional[Tuple[str, str, Dict[str, str]]]:
+    try:
+        client = _get_client()
+        r = await client.get(
+            f"{base}/api/v1/videos/{video_id}",
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=4.5,
+        )
+        if r.status_code != 200:
+            return None
+        fmts = r.json().get("adaptiveFormats") or []
+        best_url = ""
+        best_mime = "audio/mp4"
+        best_score = -1
+        for f in fmts:
+            u = f.get("url")
+            t = str(f.get("type") or "").lower()
+            if not u or not t.startswith("audio/"):
+                continue
+            br = int(str(f.get("bitrate") or "0") or 0)
+            score = (3_000_000 if "mp4" in t else 2_500_000) + br
+            if score > best_score:
+                best_score = score
+                best_url = u
+                best_mime = t.split(";")[0]
+        if best_url:
+            return best_url, best_mime, {"User-Agent": "Mozilla/5.0"}
+    except Exception:
+        return None
+    return None
+
+
+async def _resolve_yt_direct_audio(video_id: str) -> Optional[Tuple[str, str, Dict[str, str]]]:
+    """Resolve a direct audio URL for any YouTube videoId (bypasses Error 150 embed restrictions)."""
+    if not video_id or len(video_id) != 11 or video_id.startswith(("sp_", "js_", "local_")):
+        return None
+    now = time.time()
+    cached = YT_STREAM_CACHE.get(video_id)
+    if cached and (now - cached[3]) < YT_STREAM_TTL:
+        return cached[0], cached[1], cached[2]
+
+    # Race InnerTube mobile clients first (fastest, direct to YouTube, ignores Error 150)
+    tasks = [
+        asyncio.create_task(
+            _resolve_innertube_audio_single(
+                video_id,
+                "ANDROID_VR",
+                "1.62.27",
+                "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L) gzip",
+            )
+        ),
+        asyncio.create_task(
+            _resolve_innertube_audio_single(
+                video_id,
+                "IOS",
+                "20.10.4",
+                "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            )
+        ),
+        asyncio.create_task(
+            _resolve_innertube_audio_single(
+                video_id,
+                "ANDROID_TESTSUITE",
+                "1.9",
+                "com.google.android.youtube/1.9 (Linux; U; Android 14) gzip",
+            )
+        ),
+    ]
+    for fut in asyncio.as_completed(tasks):
+        res = await fut
+        if res is not None:
+            for t in tasks:
+                if not t.done():
+                    t.cancel()
+            YT_STREAM_CACHE[video_id] = (res[0], res[1], res[2], now)
+            return res
+
+    # Fallback: race public Piped & Invidious instances in parallel
+    ext_tasks = [asyncio.create_task(_resolve_piped_single(b, video_id)) for b in PIPED_INSTANCES] + [
+        asyncio.create_task(_resolve_invidious_single(b, video_id)) for b in INVIDIOUS_INSTANCES
+    ]
+    for fut in asyncio.as_completed(ext_tasks):
+        res = await fut
+        if res is not None:
+            for t in ext_tasks:
+                if not t.done():
+                    t.cancel()
+            YT_STREAM_CACHE[video_id] = (res[0], res[1], res[2], now)
+            return res
+
+    return None
+
+
+async def _get_soundcloud_client_id() -> str:
+    global SC_CLIENT_ID_CACHE
+    cid, ts = SC_CLIENT_ID_CACHE
+    now = time.time()
+    if cid and (now - ts) < 43200:
+        return cid
+
+    client = _get_client()
+    try:
+        r = await client.get(
+            "https://soundcloud.com",
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"},
+            timeout=6.0,
+        )
+        if r.status_code != 200:
+            return ""
+        scripts = re.findall(r'https://a-v2\.sndcdn\.com/assets/[^"\']+\.js', r.text)
+        for js_url in reversed(scripts[-6:]):
+            try:
+                rj = await client.get(js_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=5.0)
+                if rj.status_code != 200:
+                    continue
+                m = re.search(r'client_id\s*:\s*"([a-zA-Z0-9]{32})"', rj.text)
+                if not m:
+                    m = re.search(r'client_id=([a-zA-Z0-9]{32})', rj.text)
+                if m:
+                    SC_CLIENT_ID_CACHE = (m.group(1), now)
+                    return m.group(1)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return ""
+
+
+async def _find_soundcloud_match(
+    title: str,
+    artist: str,
+    duration_sec: Optional[int] = None,
+) -> Optional[Dict[str, Any]]:
+    """Find a direct progressive MP3 stream on SoundCloud (covers indie bands like late night drive home)."""
+    clean_t, clean_a = _clean_lyrics_query(title, artist)
+    if clean_a.lower() in ("unknown artist", "various artists", "music", "lyrics", "device"):
+        clean_a = ""
+    q = f"{clean_t} {clean_a}".strip()
+    if not q:
+        return None
+
+    cache_key = q.lower()
+    now = time.time()
+    cached = SC_MATCH_CACHE.get(cache_key)
+    if cached and (now - cached[1]) < 900:
+        return cached[0]
+
+    cid = await _get_soundcloud_client_id()
+    if not cid:
+        return None
+
+    client = _get_client()
+    try:
+        r = await client.get(
+            "https://api-v2.soundcloud.com/search/tracks",
+            params={"q": q, "client_id": cid, "limit": 10},
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=6.0,
+        )
+        if r.status_code != 200:
+            return None
+        items = r.json().get("collection") or []
+    except Exception:
+        return None
+
+    target_t = _norm_tokens(clean_t)
+    target_a = _norm_tokens(clean_a)
+    best_item = None
+    best_transcoding = ""
+    best_score = -1.0
+
+    for item in items:
+        if not isinstance(item, dict) or not item.get("streamable"):
+            continue
+        # Skip 30-second Go+ previews ("snipped")
+        if item.get("policy") == "SNIP" or int(item.get("full_duration") or 0) > int(item.get("duration") or 0) + 15000:
+            continue
+        transcodings = (item.get("media") or {}).get("transcodings") or []
+        prog_url = ""
+        for tr in transcodings:
+            if not isinstance(tr, dict):
+                continue
+            fmt = tr.get("format") or {}
+            if fmt.get("protocol") == "progressive" and tr.get("url"):
+                prog_url = str(tr["url"])
+                break
+        if not prog_url:
+            continue
+
+        c_title = str(item.get("title") or "")
+        c_user = str((item.get("user") or {}).get("username") or "")
+        if _has_unexpected_version(title, c_title):
+            continue
+
+        cand_t = _norm_tokens(c_title)
+        if not target_t or not cand_t:
+            continue
+        inter_t = len(target_t & cand_t)
+        t_recall = inter_t / len(target_t)
+        if t_recall < 0.60:
+            continue
+
+        a_score = _artist_matches(target_a, clean_a, c_user, c_title)
+        if target_a and a_score < 0.30:
+            continue
+
+        dur_penalty = 0.0
+        c_dur = int(int(item.get("duration") or 0) / 1000)
+        if c_dur < 35:
+            continue
+        if duration_sec and duration_sec > 30 and c_dur > 0:
+            diff = abs(c_dur - duration_sec)
+            if diff > 65:
+                continue
+            if diff > 25:
+                dur_penalty = 0.35
+
+        score = (t_recall * 1.7) + (a_score * 1.3) - dur_penalty
+        if score > best_score:
+            best_score = score
+            best_item = item
+            best_transcoding = prog_url
+
+    if not best_item or best_score < 1.35 or not best_transcoding:
+        return None
+
+    try:
+        sep = "&" if "?" in best_transcoding else "?"
+        r2 = await client.get(
+            f"{best_transcoding}{sep}client_id={cid}",
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=5.0,
+        )
+        if r2.status_code != 200:
+            return None
+        stream_url = r2.json().get("url") or ""
+        if not stream_url.startswith("http"):
+            return None
+        art = str(best_item.get("artwork_url") or "").replace("-large", "-t500x500")
+        res = {
+            "directUrl": stream_url,
+            "title": str(best_item.get("title") or clean_t),
+            "artist": str((best_item.get("user") or {}).get("username") or clean_a),
+            "thumbnail": art if art.startswith("http") else "",
+            "source": "soundcloud",
+        }
+        SC_MATCH_CACHE[cache_key] = (res, now)
+        return res
+    except Exception:
+        return None
+
+
+@app.get("/api/yt-stream/{video_id}")
+async def proxy_yt_stream(video_id: str, request: Request):
+    """Stream direct YouTube audio with Range seeking support (immune to YouTube IFrame Error 150)."""
+    resolved = await _resolve_yt_direct_audio(video_id)
+    if not resolved:
+        raise HTTPException(status_code=404, detail="Direct YouTube stream unavailable")
+
+    stream_url, mime, base_hdrs = resolved
+    headers = dict(base_hdrs)
+    if "range" in request.headers:
+        headers["Range"] = request.headers["range"]
+
+    client = _get_client()
+    try:
+        req = client.build_request("GET", stream_url, headers=headers)
+        upstream = await client.send(req, stream=True)
+        ct = upstream.headers.get("content-type", mime)
+        if upstream.status_code < 400 and "mpegurl" not in ct.lower():
+            resp_headers = {"Accept-Ranges": "bytes", "Cache-Control": "no-store"}
+            for k in ("content-length", "content-range"):
+                if k in upstream.headers:
+                    resp_headers[k.title()] = upstream.headers[k]
+
+            async def _iter():
+                try:
+                    async for chunk in upstream.aiter_bytes(chunk_size=65536):
+                        yield chunk
+                finally:
+                    await upstream.aclose()
+
+            return StreamingResponse(
+                _iter(),
+                status_code=upstream.status_code,
+                media_type=ct,
+                headers=resp_headers,
+            )
+        await upstream.aclose()
+    except Exception:
+        pass
+
+    YT_STREAM_CACHE.pop(video_id, None)
+    raise HTTPException(status_code=502, detail="Upstream audio stream failed")
+
+
+@app.get("/api/sc-audio")
+async def get_soundcloud_audio(
+    title: str = Query(..., min_length=1),
+    artist: str = Query(""),
+    duration: Optional[int] = Query(None),
+):
+    match = await _find_soundcloud_match(title, artist, duration)
+    if not match:
+        raise HTTPException(status_code=404, detail="No SoundCloud stream found")
+    return match
+
+
+@app.get("/api/resolve-stream")
+async def resolve_universal_stream(
+    videoId: str = Query(""),
+    title: str = Query(""),
+    artist: str = Query(""),
+    duration: Optional[int] = Query(None),
+    skipSaavn: bool = Query(False),
+):
+    """Unified multi-source resolver: JioSaavn 320k -> Direct YT InnerTube/Piped -> SoundCloud MP3 -> IFrame."""
+    vid = videoId.strip()
+    is_yt_edit = bool(re.search(
+        r"\b(slowed|reverb|remix|mashup|8d|sped\s*up|cover|live|concert|freestyle|unplugged|karaoke|instrumental|type\s*beat)\b",
+        title or "",
+        re.I,
+    ))
+
+    # Resolve Spotify IDs to a YT ID in parallel with JioSaavn
+    saavn_task = (
+        asyncio.create_task(_find_direct_saavn_match(title, artist, duration))
+        if (title and not skipSaavn and not is_yt_edit)
+        else None
+    )
+    yt_direct_task = (
+        asyncio.create_task(_resolve_yt_direct_audio(vid))
+        if (len(vid) == 11 and not vid.startswith(("sp_", "js_", "local_")))
+        else None
+    )
+
+    # 1. Check JioSaavn 320kbps first (fastest, studio quality)
+    if saavn_task:
+        saavn_res = await saavn_task
+        if saavn_res and saavn_res.get("directUrl"):
+            if yt_direct_task and not yt_direct_task.done():
+                yt_direct_task.cancel()
+            return {
+                "mode": "direct",
+                "directUrl": saavn_res["directUrl"],
+                "fallbackUrl": saavn_res.get("fallbackUrl", ""),
+                "thumbnail": saavn_res.get("thumbnail", ""),
+                "language": saavn_res.get("language", ""),
+                "source": "saavn",
+            }
+
+    # 2. Check Direct YouTube Audio (InnerTube mobile + Piped/Invidious — completely immune to Error 150!)
+    if yt_direct_task:
+        yt_res = await yt_direct_task
+        if yt_res is not None:
+            return {
+                "mode": "direct",
+                "directUrl": f"/api/yt-stream/{vid}",
+                "fallbackUrl": "",
+                "source": "yt-direct",
+            }
+
+    # 3. For Spotify IDs, resolve YT videoId and try Direct YouTube Audio on it
+    resolved_yt_id = vid
+    if vid.startswith("sp_") and title:
+        r_id = await _resolve_single_sp(vid, title, artist)
+        if r_id:
+            resolved_yt_id = r_id
+            yt_res2 = await _resolve_yt_direct_audio(r_id)
+            if yt_res2 is not None:
+                return {
+                    "mode": "direct",
+                    "videoId": r_id,
+                    "directUrl": f"/api/yt-stream/{r_id}",
+                    "thumbnail": f"https://i.ytimg.com/vi/{r_id}/hqdefault.jpg",
+                    "source": "yt-direct",
+                }
+
+    # 4. Try SoundCloud Direct Progressive MP3 (huge indie/US rock/hip-hop library!)
+    if title:
+        sc_res = await _find_soundcloud_match(title, artist, duration)
+        if sc_res and sc_res.get("directUrl"):
+            return {
+                "mode": "direct",
+                "directUrl": sc_res["directUrl"],
+                "fallbackUrl": "",
+                "thumbnail": sc_res.get("thumbnail", ""),
+                "source": "soundcloud",
+            }
+
+    # 5. Final fallback: YouTube IFrame
+    if resolved_yt_id and len(resolved_yt_id) == 11:
+        return {"mode": "iframe", "videoId": resolved_yt_id, "source": "iframe"}
+
+    raise HTTPException(status_code=404, detail="No playable stream found")
 
 
 if WEB_DIR.exists():

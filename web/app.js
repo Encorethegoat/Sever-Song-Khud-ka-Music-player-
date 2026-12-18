@@ -139,12 +139,13 @@ async function downloadTrack(track) {
   let dlUrl = track.directUrl || "";
   if (!dlUrl && !track.localUrl) {
     try {
-      const p = new URLSearchParams({ title, artist });
-      const r = await fetch(`${API}/api/direct-audio?${p.toString()}`);
+      const p = new URLSearchParams({ videoId: track.resolvedId || track.videoId || "", title, artist });
+      if (track.durationSec) p.set("duration", String(track.durationSec));
+      const r = await fetch(`${API}/api/resolve-stream?${p.toString()}`);
       if (r.ok) {
         const d = await r.json();
-        if (d.directUrl) {
-          dlUrl = d.directUrl;
+        if (d.mode === "direct" && d.directUrl) {
+          dlUrl = d.directUrl.startsWith("/") ? `${API}${d.directUrl}` : d.directUrl;
           track.directUrl = dlUrl;
           track.fallbackUrl = d.fallbackUrl || "";
         }
@@ -731,23 +732,24 @@ async function handleYtEmbedError() {
   if (!cur) return;
   const token = playSessionToken;
 
-  // Step 1: Try direct 320kbps studio stream first (bypasses all YouTube Error 150/label blocks!)
-  if (!cur._triedDirect) {
-    cur._triedDirect = true;
-    setStatusNotice(`${cur.artist} • Switching to 320kbps studio stream...`);
+  // Step 1: Try SoundCloud progressive MP3 if not already tried (covers indie/label-blocked tracks!)
+  if (!cur._triedSoundCloud) {
+    cur._triedSoundCloud = true;
+    setStatusNotice(`${cur.artist} • Switching to SoundCloud stream...`);
     try {
       const params = new URLSearchParams({
         title: cleanTitle(cur.title, cur.artist),
         artist: cur.artist || ""
       });
       if (cur.durationSec) params.set("duration", String(cur.durationSec));
-      const r = await fetch(`${API}/api/direct-audio?${params.toString()}`);
+      const r = await fetch(`${API}/api/sc-audio?${params.toString()}`);
       if (token !== playSessionToken) return;
       if (r.ok) {
         const d = await r.json();
         if (d.directUrl) {
           cur.directUrl = d.directUrl;
-          cur.fallbackUrl = d.fallbackUrl || "";
+          cur.fallbackUrl = "";
+          cur._directSource = "soundcloud";
           if (d.thumbnail && d.thumbnail.startsWith("http") && (!cur.thumbnail || cur.thumbnail.includes("/assets/logo.png"))) {
             cur.thumbnail = d.thumbnail;
             cur.isLetterboxed = false;
@@ -927,30 +929,38 @@ async function playIndex(idx) {
   isPlayingState = true;
   syncAllUI();
 
-  // For standard studio tracks (albums, YouTube searches, etc.), try direct 320kbps JioSaavn FIRST
-  // so major-label tracks (The Weeknd, Arctic Monkeys, etc.) never hit YouTube Error 150!
-  const isYtOnlyEdit = /\b(slowed|reverb|remix|mashup|8d|sped\s*up|cover|live|concert|freestyle|unplugged|karaoke|instrumental|type\s*beat|reaction)\b/i.test(track.title || "");
-  if (!track._triedDirect && !isYtOnlyEdit && !track.videoId.startsWith("sp_")) {
-    track._triedDirect = true;
+  // V10 Universal 4-Tier Resolver (JioSaavn 320k -> Direct YT InnerTube/Piped -> SoundCloud MP3 -> IFrame)
+  let targetId = track.resolvedId || track.videoId;
+  if (!track._triedUniversal) {
+    track._triedUniversal = true;
+    setStatusNotice(`${track.artist} • Loading stream...`);
     try {
       const params = new URLSearchParams({
+        videoId: targetId || "",
         title: cleanTitle(track.title, track.artist),
         artist: track.artist || ""
       });
       if (track.durationSec) params.set("duration", String(track.durationSec));
-      const r = await fetch(`${API}/api/direct-audio?${params.toString()}`);
+      const r = await fetch(`${API}/api/resolve-stream?${params.toString()}`);
       if (token !== playSessionToken) return;
       if (r.ok) {
         const d = await r.json();
-        if (d.directUrl) {
-          track.directUrl = d.directUrl;
+        if (d.thumbnail && d.thumbnail.startsWith("http") && (!track.thumbnail || track.thumbnail.includes("/assets/logo.png") || track.source === "spotify")) {
+          track.thumbnail = d.thumbnail;
+          track.isLetterboxed = (d.source === "youtube");
+          saveState();
+        }
+        if (d.videoId && !d.videoId.startsWith("sp_") && !d.videoId.startsWith("js_")) {
+          track.resolvedId = d.videoId;
+          targetId = d.videoId;
+        }
+        if (d.language) track.language = d.language;
+        if (d.mode === "direct" && d.directUrl) {
+          const finalUrl = d.directUrl.startsWith("/") ? `${API}${d.directUrl}` : d.directUrl;
+          track.directUrl = finalUrl;
           track.fallbackUrl = d.fallbackUrl || "";
-          if (d.thumbnail && d.thumbnail.startsWith("http") && (!track.thumbnail || track.thumbnail.includes("/assets/logo.png") || track.source === "spotify")) {
-            track.thumbnail = d.thumbnail;
-            track.isLetterboxed = false;
-            saveState();
-          }
-          playDirectUrl(d.directUrl, token);
+          track._directSource = d.source || "direct";
+          playDirectUrl(finalUrl, token);
           setTimeout(() => {
             if (token === playSessionToken) prebufferUpcoming(idx, token);
           }, 350);
@@ -960,41 +970,9 @@ async function playIndex(idx) {
     } catch (_) {}
   }
 
-  let targetId = track.resolvedId || track.videoId;
-  if (targetId.startsWith("sp_")) {
-    setStatusNotice(`${track.artist} • Matching track...`);
-    try {
-      const params = new URLSearchParams({
-        videoId: track.videoId,
-        title: cleanTitle(track.title, track.artist),
-        artist: track.artist || ""
-      });
-      if (track.durationSec) params.set("duration", String(track.durationSec));
-      const r = await fetch(`${API}/api/resolve-id?${params.toString()}`);
-      if (token !== playSessionToken) return;
-      if (!r.ok) throw new Error("Match failed");
-      const d = await r.json();
-      if (d.thumbnail && d.thumbnail.startsWith("http") && (!track.thumbnail || track.thumbnail.includes("/assets/logo.png") || track.source === "spotify")) {
-        track.thumbnail = d.thumbnail;
-        track.isLetterboxed = (d.source !== "saavn");
-        saveState();
-      }
-      if (d.directUrl) {
-        track.directUrl = d.directUrl;
-        track.fallbackUrl = d.fallbackUrl || "";
-        if (d.language) track.language = d.language;
-        playDirectUrl(d.directUrl, token);
-        setTimeout(() => {
-          if (token === playSessionToken) prebufferUpcoming(idx, token);
-        }, 350);
-        return;
-      }
-      targetId = d.videoId;
-      track.resolvedId = targetId;
-    } catch (_) {
-      if (token === playSessionToken && state.queue.length > 1) playNext();
-      return;
-    }
+  if (targetId.startsWith("sp_") || targetId.startsWith("js_")) {
+    handleYtEmbedError();
+    return;
   }
 
   triedAltIds.add(targetId);
@@ -1061,13 +1039,20 @@ audio.addEventListener("error", () => {
     playDirectUrl(fb, playSessionToken);
     return;
   }
-  // Otherwise seamlessly fall back to YouTube IFrame
+  // Direct stream failed — try SoundCloud first (unless it WAS SoundCloud), then YouTube IFrame
+  const failedSrc = cur._directSource || "";
   cur.directUrl = "";
   cur._triedDirect = true;
+  if (failedSrc === "soundcloud") cur._triedSoundCloud = true;
   activeEngine = "yt";
-  if (cur.videoId && !cur.videoId.startsWith("js_") && !cur.videoId.startsWith("sp_")) {
-    triedAltIds.add(cur.videoId);
-    loadIntoActiveDeck(cur.videoId, playSessionToken);
+  if (!cur._triedSoundCloud) {
+    handleYtEmbedError();
+    return;
+  }
+  const ytId = cur.resolvedId || cur.videoId || "";
+  if (ytId && !ytId.startsWith("js_") && !ytId.startsWith("sp_")) {
+    triedAltIds.add(ytId);
+    loadIntoActiveDeck(ytId, playSessionToken);
   } else {
     handleYtEmbedError();
   }
