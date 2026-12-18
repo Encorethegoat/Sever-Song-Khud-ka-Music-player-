@@ -17,10 +17,10 @@ if not defined PY_CMD (
     exit /b 1
 )
 
-%PY_CMD% -c "import fastapi, uvicorn, httpx, certifi" >nul 2>&1
+%PY_CMD% -c "import fastapi, uvicorn, httpx, certifi, yt_dlp; assert yt_dlp.version.__version__ >= '2026.10'" >nul 2>&1
 if errorlevel 1 (
     echo [*] First-time setup: installing required packages...
-    %PY_CMD% -m pip install -r "%~dp0backend\requirements.txt" certifi
+    %PY_CMD% -m pip install --upgrade -r "%~dp0backend\requirements.txt" certifi
     %PY_CMD% -m pip install pywebview >nul 2>&1
 )
 

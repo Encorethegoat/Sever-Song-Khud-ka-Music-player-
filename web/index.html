@@ -31,6 +31,7 @@
       <button class="rail-btn" data-view="lyrics" title="Synced Lyrics">♪</button>
       <button class="rail-btn" data-view="blend" title="Blend">◎</button>
       <button class="rail-btn" data-view="import" title="Import from Spotify / YT Music">↓</button>
+      <button class="rail-btn" data-view="sleeves" title="3D Album-Sleeve Queue">◫</button>
       <button class="rail-btn" id="railCoverFlow" title="CoverFlow">▤</button>
       <button class="rail-btn" id="railOcean" title="Focus Card">✦</button>
       <button class="rail-btn" id="railExpand" title="Expand Window (F)">⤢</button>
@@ -51,6 +52,7 @@
           <button class="tab-pill" data-view="lyrics">Lyrics</button>
           <button class="tab-pill" data-view="blend">Blend</button>
           <button class="tab-pill" data-view="import">Import</button>
+          <button class="tab-pill" data-view="sleeves">3D Stack</button>
           <button class="tab-pill" id="switchCoverFlowBtn">CoverFlow</button>
           <button class="tab-pill" id="switchOceanBtn">Focus</button>
         </nav>
@@ -127,11 +129,29 @@
 
           <!-- Synced Lyrics Container (shown in Lyrics tab) -->
           <div id="lyricsSection" style="display:none;">
-            <div class="sub-head"><span>Synced Lyrics</span><span id="lyricsMeta" style="font-size:0.74rem; color:var(--text-sub); font-weight:500;">Tap any line to jump</span></div>
+            <div class="sub-head"><span>Synced Lyrics</span><div style="display:flex; align-items:center; gap:6px;"><span id="lyricsMeta" style="font-size:0.72rem; color:var(--text-sub); font-weight:500;">Sync: 0.0s</span><button id="lyrMinusBtn" class="link-btn" style="padding:2px 6px;">-0.5s</button><button id="lyrPlusBtn" class="link-btn" style="padding:2px 6px;">+0.5s</button></div></div>
             <div id="lyricsPanel" class="lyrics-panel"></div>
           </div>
 
-                    <!-- Recommended Artists Strip (Discover) -->
+                    
+          <!-- 3D Album-Sleeve Stack Container (Queue & Imported Playlists) -->
+          <div id="sleeveSection" style="display:none;">
+            <div class="sleeve-toolbar">
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <span id="sleeveHeading" style="font-family:var(--font-display); font-weight:800; font-size:0.98rem;">3D Queue Stack</span>
+                <button id="sleeveSrcQueueBtn" class="sleeve-pill active">Queue</button>
+                <button id="sleeveSrcImportBtn" class="sleeve-pill">Imports</button>
+              </div>
+              <form id="sleeveQuickImportForm" class="sleeve-quick-import">
+                <input id="sleeveImportInput" type="text" placeholder="Paste Spotify / YT Music playlist URL..." autocomplete="off" />
+                <button type="submit">Import</button>
+              </form>
+            </div>
+            <div id="sleevePlaylistPills" class="sleeve-pl-pills" style="display:none;"></div>
+            <div id="spatialSleeveViewport" class="sleeve-viewport"></div>
+          </div>
+
+          <!-- Recommended Artists Strip (Discover) -->
           <div id="artistRecsSection" style="display:none;">
             <div class="sub-head">
               <span>Recommended Artists</span>
@@ -377,9 +397,19 @@
         </div>
       </section>
 
-      <!-- SUB-VIEW B: VERTICAL COLOR-BLOCKED STACKED DECK (00:07–00:10 of video) -->
+      <!-- SUB-VIEW B: 3D ALBUM-SLEEVE STACK DECK (Queue & Imported Playlists) -->
       <section id="edStackView" class="ed-subview">
-        <div class="ed-stack-scroll" id="edStackList"></div>
+        <div class="ed-sleeve-bar">
+          <button id="edSleeveQueueBtn" class="ed-sleeve-pill active">Queue</button>
+          <button id="edSleeveImportsBtn" class="ed-sleeve-pill">Imports</button>
+          <button id="edSleeveToggleImpBtn" class="ed-sleeve-pill">+ Import</button>
+        </div>
+        <form id="edSleeveImportForm" class="ed-sleeve-imp-form" style="display:none;">
+          <input id="edSleeveImportInput" type="text" placeholder="Paste Spotify or YT Music link..." autocomplete="off" />
+          <button type="submit">Go</button>
+        </form>
+        <div id="edSleevePlPills" class="sleeve-pl-pills" style="display:none; padding:0 12px 6px;"></div>
+        <div id="edStackList" class="sleeve-viewport ed-sleeve-vp"></div>
       </section>
 
       <!-- SUB-VIEW C: CLEAN LIGHT EDITORIAL DIRECTORY (00:12 of video) -->
@@ -417,6 +447,32 @@
     </div>
   </div>
 
+  
+  <!-- ============================================================
+       MODE 6: FULL-SCREEN 3D ALBUM-SLEEVE STACK (PC / Desktop)
+       ============================================================ -->
+  <div id="mode-sleeves" class="mode-screen">
+    <div class="fs-sleeve-top">
+      <div style="display:flex; align-items:center; gap:8px;">
+        <button id="fsSleeveSettingsBtn" class="sb-pill-btn">⚙ UI</button>
+        <button id="fsSleeveQueueBtn" class="sb-pill-btn active">Queue</button>
+        <button id="fsSleeveImportsBtn" class="sb-pill-btn">Imports</button>
+      </div>
+      <form id="fsSleeveImportForm" class="sb-search-wrap" style="display:flex; gap:6px; max-width:440px;">
+        <input id="fsSleeveImportInput" type="text" placeholder="Import Spotify / YT Music playlist URL..." autocomplete="off" />
+        <button type="submit" class="sb-pill-btn">Import</button>
+      </form>
+      <div style="display:flex; align-items:center; gap:6px;">
+        <button id="fsSleevePrevBtn" class="sb-pill-btn">⏮</button>
+        <button id="fsSleevePlayBtn" class="sb-pill-btn">▶</button>
+        <button id="fsSleeveNextBtn" class="sb-pill-btn">⏭</button>
+        <button id="fsSleeveLyricsBtn" class="sb-pill-btn">♪</button>
+      </div>
+    </div>
+    <div id="fsSleevePlPills" class="sleeve-pl-pills" style="display:none; max-width:720px; width:100%;"></div>
+    <div id="fsSleeveViewport" class="sleeve-viewport fs-sleeve-vp"></div>
+  </div>
+
   <!-- ============================================================
        PC UI SETTINGS MODAL (Switch UI on Desktop / Website)
        ============================================================ -->
@@ -446,6 +502,10 @@
           <div class="ui-pick-title">Editorial OS</div>
           <div class="ui-pick-sub">Bold color-coded Swiss card deck &amp; stacked artist cards</div>
         </button>
+        <button class="ui-pick-card" data-pick-mode="sleeves">
+          <div class="ui-pick-title">3D Sleeve Stack</div>
+          <div class="ui-pick-sub">Tilted 3D vinyl/album sleeves with colored spines for Queue &amp; Imports</div>
+        </button>
         <button class="ui-pick-card" data-pick-mode="ocean">
           <div class="ui-pick-title">Focus Card</div>
           <div class="ui-pick-sub">Compact adaptive floating card player</div>
@@ -462,7 +522,7 @@
           <div id="lmTitle" style="font-family:var(--font-display); font-size:1.15rem; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Lyrics</div>
           <div id="lmArtist" style="font-size:0.8rem; color:var(--dyn-accent);">Synced to playback</div>
         </div>
-        <button id="closeLyricsModal" class="btn-glass" style="padding:7px 16px;">Close</button>
+        <div style="display:flex; align-items:center; gap:6px;"><button id="lmMinusBtn" class="btn-glass" style="padding:5px 10px; font-size:0.74rem;">-0.5s</button><span id="lmSyncVal" class="time-mono">0.0s</span><button id="lmPlusBtn" class="btn-glass" style="padding:5px 10px; font-size:0.74rem;">+0.5s</button><button id="closeLyricsModal" class="btn-glass" style="padding:7px 16px;">Close</button></div>
       </div>
       <div id="lyricsModalScroll" class="lyrics-modal-scroll"></div>
     </div>

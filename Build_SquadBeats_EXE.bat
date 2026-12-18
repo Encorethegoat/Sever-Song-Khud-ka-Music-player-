@@ -32,7 +32,7 @@ if not defined PY_CMD (
 echo [*] Using Python: %PY_CMD%
 echo [*] Installing backend + EXE builder packages...
 %PY_CMD% -m pip install --upgrade pip >nul 2>&1
-%PY_CMD% -m pip install -r "%~dp0backend\requirements.txt" pyinstaller certifi
+%PY_CMD% -m pip install --upgrade -r "%~dp0backend\requirements.txt" pyinstaller certifi
 if errorlevel 1 (
     echo [!] Failed to install core dependencies.
     pause
@@ -71,6 +71,7 @@ echo.
   --hidden-import uvicorn.lifespan ^
   --hidden-import uvicorn.lifespan.on ^
   --hidden-import backend.server ^
+  --collect-submodules yt_dlp ^
   "%~dp0desktop_app.py"
 
 if errorlevel 1 (

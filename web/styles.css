@@ -90,6 +90,7 @@ body[data-mode="coverflow"] #mode-coverflow { display: flex; }
 body[data-mode="ocean"] #mode-ocean { display: flex; }
 body[data-mode="standby"] #mode-standby { display: flex; }
 body[data-mode="editorial"] #mode-editorial { display: flex; }
+body[data-mode="sleeves"] #mode-sleeves { display: flex; }
 
 /* ================================================================
    MODE 1: SPATIAL WINDOW (Expandable)
@@ -2101,4 +2102,290 @@ body.mobile-locked .ed-shell {
   .sb-title {
     font-size: 1.65rem;
   }
+}
+
+
+/* ================================================================
+   V13 3D ALBUM-SLEEVE STACK VIEW (Matching image_4e343b.jpg)
+   ================================================================ */
+#mode-sleeves {
+  flex-direction: column;
+  align-items: center;
+  background: #07080A;
+  padding: 16px 20px 10px;
+  gap: 10px;
+}
+
+.fs-sleeve-top {
+  width: 100%;
+  max-width: 960px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  z-index: 10;
+}
+
+.fs-sleeve-top .sb-pill-btn.active {
+  background: var(--dyn-accent);
+  color: #07090C;
+  border-color: var(--dyn-accent);
+}
+
+.sleeve-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.sleeve-pill {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.82);
+  font-family: var(--font-display);
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.sleeve-pill.active {
+  background: var(--dyn-accent);
+  color: #080B0E;
+  border-color: var(--dyn-accent);
+}
+
+.sleeve-quick-import {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.sleeve-quick-import input {
+  width: 220px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(0, 0, 0, 0.34);
+  color: #FFFFFF;
+  font-size: 0.76rem;
+  outline: none;
+  user-select: text;
+}
+
+.sleeve-quick-import button {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: none;
+  background: var(--dyn-accent);
+  color: #080B0E;
+  font-family: var(--font-display);
+  font-size: 0.74rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.sleeve-pl-pills {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 8px;
+  scrollbar-width: none;
+}
+
+.sleeve-pl-pills::-webkit-scrollbar { display: none; }
+
+.sleeve-viewport {
+  position: relative;
+  width: 100%;
+  height: 440px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  background: #07080A;
+  border-radius: 24px;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  padding: 90px 14px 120px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  perspective: 1100px;
+  perspective-origin: 50% 50%;
+  scroll-behavior: smooth;
+}
+
+body.expanded .sleeve-viewport {
+  height: 560px;
+}
+
+.fs-sleeve-vp {
+  flex: 1;
+  height: auto !important;
+  max-width: 720px;
+  border-radius: 28px;
+  padding: 120px 18px 160px;
+}
+
+.ed-sleeve-vp {
+  flex: 1;
+  height: auto !important;
+  border-radius: 0;
+  border: none;
+  padding: 74px 10px 110px;
+  background: #07080A;
+}
+
+.sleeve-slot {
+  width: 100%;
+  max-width: 390px;
+  height: 112px;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transform-style: preserve-3d;
+}
+
+.sleeve-slab {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  transform-style: preserve-3d;
+  transition: filter 0.18s ease;
+  will-change: transform;
+}
+
+.sleeve-slot:hover .sleeve-slab {
+  filter: brightness(1.08);
+}
+
+.sleeve-cover-wrap {
+  width: 100%;
+  height: 168px;
+  overflow: hidden;
+  background: #14161A;
+  box-shadow: 0 20px 44px rgba(0, 0, 0, 0.72);
+  transform-origin: center bottom;
+  backface-visibility: hidden;
+  position: relative;
+}
+
+.sleeve-cover-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.sleeve-spine {
+  width: 100%;
+  height: 34px;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-family: var(--font-display);
+  font-size: 0.84rem;
+  letter-spacing: -0.2px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  border-radius: 2px;
+  position: relative;
+  z-index: 3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sleeve-spine strong {
+  font-weight: 800;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sleeve-spine span {
+  font-weight: 500;
+  opacity: 0.82;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sleeve-slot.active-playing .sleeve-spine {
+  box-shadow: 0 0 0 2px #FFFFFF, 0 10px 28px rgba(0, 0, 0, 0.75);
+}
+
+.sleeve-slot.flip-top .sleeve-slab {
+  flex-direction: column-reverse;
+}
+
+.sleeve-slot.flip-top .sleeve-cover-wrap {
+  transform-origin: center top;
+}
+
+/* Editorial OS 3D Stack Top Bar */
+.ed-sleeve-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 4px 12px 8px;
+  background: #07080A;
+  flex-shrink: 0;
+}
+
+.ed-sleeve-pill {
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: #FFFFFF;
+  font-family: var(--font-display);
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.ed-sleeve-pill.active {
+  background: #FFFFFF;
+  color: #07080A;
+  border-color: #FFFFFF;
+}
+
+.ed-sleeve-imp-form {
+  display: flex;
+  gap: 6px;
+  padding: 0 12px 8px;
+  background: #07080A;
+}
+
+.ed-sleeve-imp-form input {
+  flex: 1;
+  padding: 8px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: #FFFFFF;
+  font-size: 0.8rem;
+  outline: none;
+  user-select: text;
+}
+
+.ed-sleeve-imp-form button {
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: none;
+  background: #FFFFFF;
+  color: #07080A;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 0.78rem;
+  cursor: pointer;
 }

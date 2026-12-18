@@ -39,11 +39,11 @@ if not exist "%~dp0.shortcut_created" (
 )
 
 :: 3. Install dependencies automatically if missing
-%PY_CMD% -c "import fastapi, uvicorn, httpx, yt_dlp" >nul 2>&1
+%PY_CMD% -c "import fastapi, uvicorn, httpx, yt_dlp; assert yt_dlp.version.__version__ >= '2026.10'" >nul 2>&1
 if errorlevel 1 (
     echo [*] First-time setup: installing required packages...
     %PY_CMD% -m pip install --upgrade pip >nul 2>&1
-    %PY_CMD% -m pip install -r "%~dp0backend\requirements.txt"
+    %PY_CMD% -m pip install --upgrade -r "%~dp0backend\requirements.txt"
     if errorlevel 1 (
         echo [!] Package installation failed. Check your internet connection.
         pause
